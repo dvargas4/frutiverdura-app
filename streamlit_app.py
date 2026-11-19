@@ -5081,7 +5081,7 @@ def nombre_producto_compra(descripcion, catalogo_keys):
     return coincidencias[0] if len(coincidencias) == 1 else limpio
 
 
-def parsear_linea_compra(linea, catalogo_keys=None):
+def parsear_linea_compra(linea, catalogo_keys=None, conservar_original=False):
     """Reconoce "5kg de apio", "Apio 5kg (5000)", "Enoki 1 paq (1)".
 
     Los valores entre paréntesis son referencias y no se vuelven a sumar.
@@ -5182,49 +5182,76 @@ def parsear_linea_compra(linea, catalogo_keys=None):
         prefijo = normalizar_producto(unidad.split(" de ")[0]) + " "
         if normalizar_producto(nombre).startswith(prefijo):
             nombre = nombre_producto_compra(nombre[len(prefijo):], catalogo_keys)
+    # El original de la lista nunca se sustituye por el nombre del catálogo.
+    # El cuarto valor sólo se solicita desde Lista de compra, para no cambiar
+    # el contrato de la función usado por otras integraciones.
+    if conservar_original:
+        return nombre, cantidad, unidad, resto.strip()
     return nombre, cantidad, unidad
 
 
 def construir_lista_compra(texto, catalogo_keys, modalidad):
+    """Agrupa por el nombre ORIGINAL y presentación; vincula catálogo por separado.
+
+    El matcher es el mismo de Tickets, pero nunca renombra ni reinterpreta la
+    entrada. Una relación sugerida puede corregirse desde el selector de UI.
+    """
     from decimal import Decimal
-    grupos, pendientes = {}, []
+    grupos, pendientes, relaciones = {}, [], {}
     cliente = "Sin cliente indicado"
     for numero, linea in enumerate(texto.splitlines(), 1):
         linea = linea.strip()
         if not linea:
             continue
         tiene_vineta = bool(re.match(PATRON_VINETA_COMPRA, linea))
-        # Los encabezados Markdown **Cliente** no son productos con viñeta '*'.
         if re.fullmatch(r"\*\*[^*]+\*\*", linea):
             tiene_vineta = False
-        # Intentar interpretar primero. Una cantidad al final con anotación
-        # "(5000)" antes se confundía con un encabezado de cliente.
-        resultado = parsear_linea_compra(linea, catalogo_keys)
+        resultado = parsear_linea_compra(linea, catalogo_keys, conservar_original=True)
         if resultado is None:
-            # Solo las líneas sin viñeta ni cifra representan al cliente.
             if not tiene_vineta and not re.search(r"\d", linea):
                 encabezado = re.sub(r"^(?:cliente|pedido)\s*:\s*", "", linea, flags=re.I)
                 cliente = encabezado.strip(" #*:_ \t") or "Sin cliente indicado"
             else:
                 pendientes.append({"linea": numero, "cliente": cliente, "texto": linea})
             continue
-        nombre, cantidad, unidad = resultado
-        clave = (nombre, unidad)
-        item = grupos.setdefault(clave, {"producto": nombre, "unidad": unidad, "cantidad": Decimal(0),
-            "clientes": {}, "lineas": [], "comprado": False, "cantidad_comprada": 0.0, "observaciones": ""})
+        nombre_interpretado, cantidad, unidad, original = resultado
+        nombre_original = original.strip()
+        clave_nombre = normalizar_producto(nombre_original)
+        if clave_nombre not in relaciones:
+            # Misma búsqueda y aliases que usa el ticket. El resultado se
+            # guarda aparte y no se usa para renombrar el producto original.
+            # Cuando el original es una sola palabra, preferir la primera
+            # palabra exacta del catálogo antes de una coincidencia aproximada.
+            # Así "Cebollín" no se confunde con "Cebolla" cuando existe
+            # "Cebollín fresco" en la hoja activa.
+            original_norm = normalizar_producto(nombre_original)
+            candidatos_prefijo = [k for k in catalogo_keys
+                if normalizar_producto(k).split()[0] == original_norm]
+            preferido = candidatos_prefijo[0] if len(candidatos_prefijo) == 1 else None
+            sugerido = (resolver_clave_catalogo(nombre_original, catalogo_keys)
+                or resolver_clave_catalogo(nombre_interpretado, catalogo_keys)
+                or preferido
+                or buscar_match_catalogo(nombre_original, catalogo_keys)
+                or buscar_match_catalogo(nombre_interpretado, catalogo_keys))
+            relaciones[clave_nombre] = sugerido if sugerido in catalogo_keys else None
+        clave = (clave_nombre, unidad)
+        item = grupos.setdefault(clave, {"producto": nombre_original, "nombre_original": nombre_original,
+            "clave_nombre": clave_nombre, "unidad": unidad, "cantidad": Decimal(0),
+            "clientes": {}, "lineas": []})
         item["cantidad"] += Decimal(str(cantidad))
         clave_cliente = normalizar_producto(cliente)
-        detalle = item["clientes"].setdefault(clave_cliente, {"cliente": cliente, "cantidad": Decimal(0)})
+        detalle = item["clientes"].setdefault(clave_cliente,
+            {"cliente": cliente, "cantidad": Decimal(0)})
         detalle["cantidad"] += Decimal(str(cantidad))
         item["lineas"].append({"cliente": cliente, "texto": linea, "linea": numero})
     items = []
     for item in grupos.values():
         item["cantidad"] = float(item["cantidad"])
-        item["clientes"] = [{"cliente": c["cliente"], "cantidad": float(c["cantidad"])} for c in item["clientes"].values()]
+        item["clientes"] = [{"cliente": c["cliente"], "cantidad": float(c["cantidad"])}
+            for c in item["clientes"].values()]
         items.append(item)
-    orden_productos = {nombre: i for i, nombre in enumerate(dict.fromkeys(item["producto"] for item in items))}
-    items.sort(key=lambda item: orden_productos[item["producto"]])
-    return {"version": 2, "modalidad": modalidad, "texto": texto, "items": items, "no_parseables": pendientes}
+    return {"version": 3, "modalidad": modalidad, "texto": texto,
+            "items": items, "relaciones": relaciones, "no_parseables": pendientes}
 
 
 def cantidad_compra_texto(cantidad, unidad):
@@ -5239,33 +5266,31 @@ def cantidad_compra_texto(cantidad, unidad):
     return f"{cantidad:g} {etiqueta}{sep}{detalle}"
 
 
+def nombre_relacionado_compra(lista, item):
+    """Sólo consulta la relación seleccionada; jamás altera el nombre original."""
+    return lista.get("relaciones", {}).get(item.get("clave_nombre", normalizar_producto(item["producto"])))
+
+
 def filas_exportar_compra(lista):
-    filas = [{"Comprado": "Sí" if i["comprado"] else "No", "Producto": i["producto"].title(),
+    filas = [{"Producto original": i["producto"],
+        "Producto en catálogo": nombre_relacionado_compra(lista, i) or "Sin relacionar",
         "Presentación": i["unidad"], "Cantidad solicitada": i["cantidad"],
-        "Cantidad comprada": i["cantidad_comprada"],
-        "Faltante": max(0.0, round(i["cantidad"] - i["cantidad_comprada"], 6)),
-        "Clientes": " | ".join(c["cliente"] + ": " + cantidad_compra_texto(c["cantidad"], i["unidad"]) for c in i["clientes"]),
-        "Observaciones": i["observaciones"]} for i in lista["items"]]
-
-
+        "Clientes": " | ".join(c["cliente"] + ": " + cantidad_compra_texto(c["cantidad"], i["unidad"])
+            for c in i["clientes"])} for i in lista["items"]]
     for pendiente in lista["no_parseables"]:
-        filas.append({"Comprado": "Revisar", "Producto": pendiente["texto"],
-            "Presentación": "Sin interpretar", "Cantidad solicitada": "", "Cantidad comprada": "", "Faltante": "",
-            "Clientes": pendiente["cliente"], "Observaciones": f"Línea {pendiente['linea']}: no incluida en los totales"})
+        filas.append({"Producto original": pendiente["texto"], "Producto en catálogo": "Sin interpretar",
+            "Presentación": "Sin interpretar", "Cantidad solicitada": "",
+            "Clientes": pendiente["cliente"]})
     return filas
 
 
 def texto_checklist_compra(lista):
+    """Resumen sin checks ni seguimiento de compras realizadas."""
     lineas = ["LISTA DE COMPRA - " + lista["modalidad"], ""]
     for item in lista["items"]:
-        marca = "[x]" if item["comprado"] else "[ ]"
-        lineas.append(f"{marca} {item['producto'].title()}: " + cantidad_compra_texto(item["cantidad"], item["unidad"]))
+        lineas.append(f"{item['producto']}: " + cantidad_compra_texto(item["cantidad"], item["unidad"]))
         for cliente in item["clientes"]:
             lineas.append("  " + cliente["cliente"] + ": " + cantidad_compra_texto(cliente["cantidad"], item["unidad"]))
-        if item["cantidad_comprada"]:
-            lineas.append("  Comprado: " + cantidad_compra_texto(item["cantidad_comprada"], item["unidad"]))
-        if item["observaciones"]:
-            lineas.append("  Observaciones: " + item["observaciones"])
         lineas.append("")
     if lista["no_parseables"]:
         lineas.append("PENDIENTES DE INTERPRETAR (no incluidos en los totales)")
@@ -5274,11 +5299,11 @@ def texto_checklist_compra(lista):
     return "\n".join(lineas).rstrip()
 
 
-
 def productos_solo_nombres_compra(lista):
-    """Un producto por renglón, sin viñetas, cifras, títulos o repetidos."""
-    nombres = dict.fromkeys(item["producto"] for item in lista["items"])
-    return "\n".join(nombre.title() for nombre in nombres)
+    """Respeta el nombre ORIGINAL y su ortografía, sin unidades o precios."""
+    nombres = dict.fromkeys(normalizar_producto(i["producto"]) for i in lista["items"])
+    originals = {normalizar_producto(i["producto"]): i["producto"] for i in reversed(lista["items"])}
+    return "\n".join(originals[n] for n in nombres)
 
 
 def precio_numero_compra(valor):
@@ -5287,20 +5312,26 @@ def precio_numero_compra(valor):
 
 
 def tabla_precios_lista_compra(lista, precios, costos):
-    """Una entrada por producto: costo < venta, con unidad base del catálogo."""
+    """Conserva el nombre original y cobra según el producto relacionado."""
     filas, sin_precio = [], []
-    for nombre in dict.fromkeys(item["producto"] for item in lista["items"]):
-        clave = nombre if nombre in precios and nombre in costos else resolver_clave_catalogo(nombre, list(precios))
+    visto = set()
+    for item in lista["items"]:
+        nombre = item["producto"]
+        clave_original = item.get("clave_nombre", normalizar_producto(nombre))
+        if clave_original in visto:
+            continue
+        visto.add(clave_original)
+        clave = nombre_relacionado_compra(lista, item)
         if clave not in precios or clave not in costos:
-            sin_precio.append(nombre.title())
+            sin_precio.append(nombre)
             continue
         unidad = unidad_base_producto(clave, precios)
         if unidad not in ("kg", "pz", "costal"):
-            sin_precio.append(nombre.title())
+            sin_precio.append(nombre)
             continue
         costo = costos[clave]["costo_unitario"]
         precio = precios[clave]["precio_unitario"]
-        filas.append(f"{nombre.title()} {precio_numero_compra(costo)} < {precio_numero_compra(precio)} {unidad}")
+        filas.append(f"{nombre} {precio_numero_compra(costo)} < {precio_numero_compra(precio)} {unidad}")
     mitad = (len(filas) + 1) // 2
     izquierda, derecha = filas[:mitad], filas[mitad:]
     matriz = [(izquierda[i], derecha[i] if i < len(derecha) else "") for i in range(mitad)]
@@ -5441,29 +5472,26 @@ def generar_paginas_compra(lista):
                 linea += caracter
         if linea: lineas.append(linea)
         return lineas
-    def texto(valor, font=normal, color=tinta, sangria=45, casilla=None):
+    def texto(valor, font=normal, color=tinta, sangria=45):
         nonlocal y
         lineas = envolver_compra(valor, font, sangria)
-        for indice, linea in enumerate(lineas):
-            if y + 38 > alto - 95: nueva()
-            if casilla is not None and indice == 0:
-                draw.rectangle((margen, y + 3, margen + 24, y + 27), outline=verde, width=2)
-                if casilla:
-                    draw.line((margen + 4, y + 15, margen + 10, y + 22, margen + 21, y + 7), fill=verde, width=3)
+        for linea in lineas:
+            if y + 38 > alto - 95:
+                nueva()
             draw.text((margen + sangria, y), linea, font=font, fill=color)
             y += 34
     for item in lista["items"]:
-        bloques = [(item["producto"].title() + " | " + cantidad_compra_texto(item["cantidad"], item["unidad"]), negrita, verde)]
-        bloques.append(("Comprado: " + cantidad_compra_texto(item["cantidad_comprada"], item["unidad"]) +
-            "   |   Faltante: " + cantidad_compra_texto(max(0, round(item["cantidad"] - item["cantidad_comprada"], 6)), item["unidad"]), pequena, gris))
+        bloques = [(item["producto"] + " | " + cantidad_compra_texto(item["cantidad"], item["unidad"]), negrita, verde)]
+        vinculado = nombre_relacionado_compra(lista, item)
+        if vinculado:
+            bloques.append(("Catálogo: " + vinculado, pequena, gris))
         for cliente in item["clientes"]:
             bloques.append((cliente["cliente"] + ": " + cantidad_compra_texto(cliente["cantidad"], item["unidad"]), normal, tinta))
-        bloques.append(("Observaciones: " + (item["observaciones"] or "________________________________________"), pequena, gris))
         altura_item = sum(len(envolver_compra(valor, font)) * 34 for valor, font, _ in bloques) + 12
         if y + min(altura_item, alto - 95 - 175) > alto - 95:
             nueva()
-        for indice, (valor, font, color) in enumerate(bloques):
-            texto(valor, font, color, casilla=item["comprado"] if indice == 0 else None)
+        for valor, font, color in bloques:
+            texto(valor, font, color)
         y += 12
     if lista["no_parseables"]:
         texto("PENDIENTES DE INTERPRETAR (no incluidos en los totales)", negrita, (150, 65, 25), sangria=0)
@@ -5477,8 +5505,8 @@ def generar_paginas_compra(lista):
 
 with tab_mayoreo:
     st.subheader("🛒 Lista de compra")
-    st.caption("Pega los pedidos con el nombre de cada cliente arriba. Se suman sólo el mismo producto y presentación. "
-        "Los gramos entre paréntesis al final no sustituyen la cantidad solicitada.")
+    st.caption("Pega pedidos por cliente. Las cantidades pueden aparecer al inicio o al final. "
+        "El nombre original se conserva y se relaciona por separado con el catálogo del ticket.")
     ejemplo = """Laura
 * 1 kg cebolla blanca
 * 2 bolsas de espinaca
@@ -5495,12 +5523,11 @@ Macry
 * Espinaca 1 bolsa"""
     with st.expander("Ver ejemplo de formato"):
         st.code(ejemplo, language="text")
-        st.caption("También puedes pegar listas como: Hacienda Tlalpan / - Apio 2pz (2) / "
-            "- Romero limpio 5kg (5000) / - Cebollín 1 mjo 300gr (300) / "
-            "- 20 kg de zanahoria (20000). "
-            "La cifra entre paréntesis no se suma de nuevo. Se aceptan kg, g, pz, paq, mjo, domos y más.")
-    texto_compra = st.text_area("Pega los pedidos completos aquí", height=330, placeholder=ejemplo, key="texto_compra")
-    st.caption("Calcular nuevamente reinicia las marcas, cantidades compradas y observaciones de esta lista.")
+        st.caption("También: Hacienda Tlalpan / - Apio 2pz (2) / - Romero limpio 5kg (5000) / "
+            "- Cebollín 1 mjo 300gr (300) / - 20 kg de zanahoria (20000). "
+            "Los números entre paréntesis no se suman dos veces.")
+    texto_compra = st.text_area("Pega los pedidos completos aquí", height=330,
+        placeholder=ejemplo, key="texto_compra")
     if st.button("🧮 Calcular lista de compra", type="primary"):
         if not texto_compra.strip():
             st.warning("Pega al menos un pedido.")
@@ -5508,11 +5535,10 @@ Macry
             st.session_state["lista_compra"] = construir_lista_compra(texto_compra,
                 list(st.session_state.precios_dict), st.session_state["catalogo_activo"])
             st.session_state["compra_revision"] = st.session_state.get("compra_revision", 0) + 1
-            # Las nuevas claves evitan heredar casillas de una lista anterior.
             st.session_state.pop("compra_exportacion", None)
     lc = st.session_state.get("lista_compra")
-    if lc and lc.get("version") != 2:
-        st.info("Vuelve a calcular tu lista para activar las presentaciones y el desglose por cliente.")
+    if lc and lc.get("version") != 3:
+        st.info("Vuelve a calcular la lista para activar la relación con el catálogo y conservar los nombres originales.")
     elif lc:
         if texto_compra != lc["texto"]:
             st.info("Cambiaste el texto. Pulsa Calcular lista de compra para aplicar los cambios.")
@@ -5521,81 +5547,76 @@ Macry
             with st.expander(f"⚠️ {len(lc['no_parseables'])} líneas pendientes, sin incluir en los totales", expanded=True):
                 for pendiente in lc["no_parseables"]:
                     st.write(f"Línea {pendiente['linea']} · {pendiente['cliente']}: {pendiente['texto']}")
-                st.caption("Corrige esas líneas en el texto y vuelve a calcular antes de comprar.")
+                st.caption("Corrige las líneas en el texto y vuelve a calcular.")
         if not items:
             st.warning("No se detectaron productos con cantidades válidas.")
         else:
             revision = st.session_state.get("compra_revision", 0)
-            # Leer los widgets antes del resumen permite ver el progreso en el mismo rerun.
-            for i, item in enumerate(items):
-                for campo in ("comprado", "cantidad_comprada", "observaciones"):
-                    clave = f"compra_{revision}_{i}_{campo}"
-                    if clave in st.session_state:
-                        item[campo] = st.session_state[clave]
-            completados = sum(i["comprado"] for i in items)
-            st.progress(completados / len(items))
-            a, b, c = st.columns(3)
-            a.metric("Productos", len({i["producto"] for i in items}))
-            b.metric("Presentaciones compradas", f"{completados} / {len(items)}")
-            c.metric("Pendientes", len(items) - completados)
-            st.caption("La casilla marca que terminaste esa compra. Registra por separado la cantidad realmente comprada; "
-                "no se convierten cajas, bolsas ni piezas a kilos.")
-            solo_pendientes = st.checkbox("Mostrar sólo pendientes", key="compra_solo_pendientes")
+            st.metric("Productos", len({i["clave_nombre"] for i in items}))
+            st.caption("Relaciona los productos con el catálogo activo usando el selector con búsqueda, "
+                "igual que en Tickets. El nombre de la lista nunca cambia. "
+                "La relación sólo se usa para consultar costo, precio y unidad.")
             por_producto = {}
-            for i, item in enumerate(items):
-                por_producto.setdefault(item["producto"], []).append((i, item))
-            for producto, registros in por_producto.items():
-                visibles = [(i, item) for i, item in registros if not solo_pendientes or not item["comprado"]]
-                if not visibles: continue
-                resumen = " + ".join(cantidad_compra_texto(item["cantidad"], item["unidad"]) for _, item in registros)
-                estado = "✅" if all(item["comprado"] for _, item in registros) else "🛒"
-                with st.expander(f"{estado} {producto.title()}: {resumen}", expanded=True):
-                    for i, item in visibles:
-                        clave = f"compra_{revision}_{i}_"
-                        col_check, col_cantidad = st.columns([1, 2])
-                        with col_check:
-                            item["comprado"] = st.checkbox("Comprado · " + item["unidad"], value=item["comprado"], key=clave + "comprado")
-                        with col_cantidad:
-                            item["cantidad_comprada"] = st.number_input("Cantidad comprada (" + item["unidad"] + ")",
-                                min_value=0.0, value=float(item["cantidad_comprada"]), step=0.1, format="%.3f", key=clave + "cantidad_comprada")
-                        st.write("**Solicitado:** " + cantidad_compra_texto(item["cantidad"], item["unidad"]) +
-                            " · **Faltante calculado:** " + cantidad_compra_texto(max(0, round(item["cantidad"] - item["cantidad_comprada"], 6)), item["unidad"]))
-                        st.dataframe(pd.DataFrame([{"Cliente": d["cliente"], "Cantidad": cantidad_compra_texto(d["cantidad"], item["unidad"])}
+            for item in items:
+                por_producto.setdefault(item["clave_nombre"], []).append(item)
+            opciones_catalogo = ["(Sin relacionar)"] + sorted(
+                nombre for nombre in st.session_state.precios_dict
+                if nombre in st.session_state.costos_dict)
+            for indice, (clave_original, registros) in enumerate(por_producto.items()):
+                original = registros[0]["producto"]
+                resumen = " + ".join(cantidad_compra_texto(i["cantidad"], i["unidad"]) for i in registros)
+                with st.expander(f"{original} · {resumen}", expanded=False):
+                    clave_widget = f"compra_match_{revision}_{indice}"
+                    if clave_widget not in st.session_state:
+                        sugerido = lc["relaciones"].get(clave_original)
+                        st.session_state[clave_widget] = sugerido if sugerido in opciones_catalogo else "(Sin relacionar)"
+                    elegido = st.selectbox("Relacionar con producto del catálogo", opciones_catalogo,
+                        key=clave_widget, help="Puedes escribir para buscar. No modifica el nombre original.")
+                    vinculado = None if elegido == "(Sin relacionar)" else elegido
+                    lc["relaciones"][clave_original] = vinculado
+                    if vinculado:
+                        p = st.session_state.precios_dict[vinculado]
+                        c = st.session_state.costos_dict[vinculado]
+                        st.caption(f"Costo: ${precio_numero_compra(c['costo_unitario'])}  ·  "
+                            f"Venta: ${precio_numero_compra(p['precio_unitario'])}  ·  "
+                            f"Unidad: {unidad_base_producto(vinculado, st.session_state.precios_dict)}")
+                    else:
+                        st.warning("Sin relación en el catálogo. Aparecerá en los nombres, "
+                            "pero no en la tabla de precios hasta seleccionarlo.")
+                    for item in registros:
+                        st.write("**Solicitado:** " + cantidad_compra_texto(item["cantidad"], item["unidad"]))
+                        st.dataframe(pd.DataFrame([{"Cliente": d["cliente"],
+                            "Cantidad": cantidad_compra_texto(d["cantidad"], item["unidad"])}
                             for d in item["clientes"]]), use_container_width=True, hide_index=True)
-                        item["observaciones"] = st.text_input("Observaciones · " + item["unidad"], value=item["observaciones"],
-                            key=clave + "observaciones", placeholder="Faltante, sustitución acordada, proveedor...")
-            if solo_pendientes and completados == len(items):
-                st.success("Toda la lista está marcada como comprada.")
             if st.button("🗑️ Limpiar lista de compra", key="compra_limpiar"):
                 st.session_state.pop("lista_compra", None)
                 st.session_state.pop("compra_exportacion", None)
                 st.rerun()
             st.divider()
             st.markdown("**📋 Copiar y pegar en Notas del iPhone**")
-            st.caption("Primer botón: solo los nombres, uno por renglón. Segundo botón: tabla de dos columnas "
-                "con costo < precio de venta y unidad registrada. Los precios son unitarios del catálogo activo.")
+            st.caption("Primer botón: nombres originales, uno por renglón. Segundo botón: tabla de dos "
+                "columnas con costo < venta y unidad del producto vinculado, no de la cantidad pedida.")
             html_copia, nombres_copia, texto_tabla_copia, faltantes_precio, numero_filas = tabla_para_pegar_notas(
                 lc, st.session_state.precios_dict, st.session_state.costos_dict)
             components.html(html_copia, height=min(850, max(180, numero_filas * 50 + 125)), scrolling=True)
             if faltantes_precio:
-                st.warning("Sin costo y precio de venta en el catálogo activo: " + ", ".join(faltantes_precio) +
-                    ". Estos productos sí aparecen en la lista de solo nombres; no se inventaron precios.")
+                st.warning("Sin relación o precio válido en el catálogo activo: " + ", ".join(faltantes_precio) +
+                    ". Sí aparecen en la lista de nombres; no se inventaron importes.")
             with st.expander("Copia manual si Safari bloquea los botones"):
-                st.caption("Solo nombres. Usa el icono de copiar del bloque:")
+                st.caption("Solo nombres originales:")
                 st.code(nombres_copia, language="text", wrap_lines=True)
-                st.caption("Tabla en texto, con dos columnas separadas por tabulaciones:")
+                st.caption("Tabla de dos columnas separadas por tabulaciones:")
                 st.code(texto_tabla_copia, language="text", wrap_lines=False)
-            with st.expander("📋 Copiar checklist completa con cantidades y clientes"):
+            with st.expander("📋 Copiar lista completa con cantidades y clientes"):
                 st.code(texto_checklist_compra(lc), language="text", wrap_lines=True)
-
             filas = filas_exportar_compra(lc)
             st.download_button("Descargar CSV", pd.DataFrame(filas).to_csv(index=False).encode("utf-8-sig"),
                 "lista_compra.csv", "text/csv", key="compra_csv")
-            # Una edición invalida las descargas visuales para que reflejen la checklist actual.
             firma = repr((filas, lc["no_parseables"], lc["modalidad"]))
             exportacion = st.session_state.get("compra_exportacion")
             if exportacion and exportacion["firma"] != firma:
-                st.session_state.pop("compra_exportacion", None); exportacion = None
+                st.session_state.pop("compra_exportacion", None)
+                exportacion = None
             if st.button("Preparar PDF e imágenes", key="compra_preparar"):
                 paginas = generar_paginas_compra(lc)
                 pdf, imagenes_zip = io.BytesIO(), io.BytesIO()
@@ -5603,18 +5624,23 @@ Macry
                 pngs = []
                 with zipfile.ZipFile(imagenes_zip, "w", zipfile.ZIP_DEFLATED) as archivo:
                     for i, pagina in enumerate(paginas, 1):
-                        buf = io.BytesIO(); pagina.save(buf, format="PNG"); pngs.append(buf.getvalue())
+                        buf = io.BytesIO()
+                        pagina.save(buf, format="PNG")
+                        pngs.append(buf.getvalue())
                         archivo.writestr(f"lista_compra_{i}.png", buf.getvalue())
                 exportacion = {"firma": firma, "pdf": pdf.getvalue(), "pngs": pngs, "zip": imagenes_zip.getvalue()}
                 st.session_state["compra_exportacion"] = exportacion
             if exportacion:
                 d1, d2 = st.columns(2)
-                d1.download_button("PDF para imprimir", exportacion["pdf"], "lista_compra.pdf", "application/pdf", key="compra_pdf")
+                d1.download_button("PDF para imprimir", exportacion["pdf"], "lista_compra.pdf",
+                    "application/pdf", key="compra_pdf")
                 if len(exportacion["pngs"]) == 1:
-                    d2.download_button("Imagen para WhatsApp", exportacion["pngs"][0], "lista_compra.png", "image/png", key="compra_png")
+                    d2.download_button("Imagen para WhatsApp", exportacion["pngs"][0],
+                        "lista_compra.png", "image/png", key="compra_png")
                 else:
-                    d2.download_button("Imágenes para WhatsApp (ZIP)", exportacion["zip"], "lista_compra_imagenes.zip", "application/zip", key="compra_zip")
-                st.caption("PDF en tamaño Carta. Las descargas incluyen todos los productos y el desglose por cliente.")
+                    d2.download_button("Imágenes para WhatsApp (ZIP)", exportacion["zip"],
+                        "lista_compra_imagenes.zip", "application/zip", key="compra_zip")
+                st.caption("PDF en tamaño Carta. Incluye los nombres originales y el desglose por cliente.")
 
 
 # ============================
