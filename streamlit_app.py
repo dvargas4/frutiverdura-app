@@ -5012,6 +5012,10 @@ UNIDADES_COMPRA = {
     "ml": "ml", "mililitro": "ml", "mililitros": "ml",
     "pz": "pieza", "pza": "pieza", "pzas": "pieza", "pieza": "pieza", "piezas": "pieza",
     "costal": "costal", "costales": "costal",
+    # Abreviaturas frecuentes en listas de proveedores.
+    "paq": "paquete", "paqs": "paquete", "pqt": "paquete", "pqts": "paquete",
+    "mjo": "manojo", "mjos": "manojo", "mjo.": "manojo",
+    "ps": "pieza", "pzs": "pieza",
     **{variante: unidad for unidad, variantes in {
         "bolsa": ("bolsa", "bolsas"), "bolsita": ("bolsita", "bolsitas"),
         "domo": ("domo", "domos"), "domito": ("domito", "domitos"),
@@ -5026,14 +5030,24 @@ UNIDADES_COMPRA = {
 }
 PATRON_VINETA_COMPRA = r"^(?:(?:[*•\-]|\d+[.)](?=\s))\s*(?:\[\s*[xX]?\s*\]\s*)?|\[\s*[xX]?\s*\]\s*)"
 
-# Permite "zanahoria 500 g", "apio 2kg", "apio (3 pz)", etc.
-# Se exige unidad explícita al final para no confundir el nombre de un cliente.
+# Reconoce cantidades al inicio, al final o en medio del nombre,
+# además de anotaciones auxiliares entre paréntesis, p. ej. "Apio 2pz (2)".
 _PATRON_UNIDADES_FINALES_COMPRA = "|".join(
-    sorted((re.escape(unidad) for unidad in UNIDADES_COMPRA), key=len, reverse=True)
+    sorted((re.escape(unidad) for unidad in UNIDADES_COMPRA if not unidad.endswith(".")), key=len, reverse=True)
 )
+_PATRON_NUMERO_COMPRA = r"(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?)"
 PATRON_CANTIDAD_FINAL_COMPRA = re.compile(
-    rf"^(?P<producto>.+?)\s+\(?\s*(?P<cantidad>\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?)"
-    rf"\s*(?P<unidad>{_PATRON_UNIDADES_FINALES_COMPRA})\s*\)?\.?$",
+    rf"^(?P<producto>.+?)\s+(?P<cantidad>{_PATRON_NUMERO_COMPRA})"
+    rf"\s*(?P<unidad>{_PATRON_UNIDADES_FINALES_COMPRA})\s*\.?$",
+    flags=re.I,
+)
+PATRON_CANTIDAD_INTERMEDIA_COMPRA = re.compile(
+    rf"(?<![\w/])(?P<cantidad>{_PATRON_NUMERO_COMPRA})"
+    rf"\s*(?P<unidad>{_PATRON_UNIDADES_FINALES_COMPRA})(?!\w)",
+    flags=re.I,
+)
+PATRON_ANOTACION_PARENTESIS_COMPRA = re.compile(
+    r"\s*\(\s*\d[\d.,]*(?:\s*(?:kg|kgs?|g|gr|grs|gramos?|pz|pza|pzas))?\s*\)\s*$",
     flags=re.I,
 )
 
@@ -5068,20 +5082,31 @@ def nombre_producto_compra(descripcion, catalogo_keys):
 
 
 def parsear_linea_compra(linea, catalogo_keys=None):
-    """Cantidad y unidad al principio o al final, sin cambiar presentaciones."""
-    from fractions import Fraction
-    s = re.sub(PATRON_VINETA_COMPRA, "", linea.strip()).strip()
-    s = s.translate(str.maketrans({"½": " 1/2", "¼": " 1/4", "¾": " 3/4"})).strip()
+    """Reconoce "5kg de apio", "Apio 5kg (5000)", "Enoki 1 paq (1)".
 
-    # El texto "2 bolsas de espinaca (500)" tiene un peso informativo que
-    # no debe sustituir a las 2 bolsas solicitadas.
-    if re.match(r"^\d", s):
-        s = re.sub(r"\s*\(\s*[\d.,]+\s*(?:g|gr|gramos)?\s*\)\s*$", "", s, flags=re.I)
+    Los valores entre paréntesis son referencias y no se vuelven a sumar.
+    Si una cantidad va seguida de una presentación y su peso (1 mjo 300gr),
+    conserva 1 manojo como cantidad y los 300 g como capacidad de la presentación.
+    """
+    from fractions import Fraction
+    s = re.sub(PATRON_VINETA_COMPRA, "", str(linea).strip()).strip()
+    s = s.translate(str.maketrans({"½": " 1/2", "¼": " 1/4", "¾": " 3/4"})).strip()
+    # "5kg (5000)" significa 5 kg, NO 5000 artículos ni 5005 kg.
+    # Conservar, en cambio, "Zanahoria (500 g)" cuando esa es la única medida.
+    sin_anotacion = PATRON_ANOTACION_PARENTESIS_COMPRA.sub("", s)
+    if (PATRON_CANTIDAD_INTERMEDIA_COMPRA.search(sin_anotacion)
+            or re.match(rf"^{_PATRON_NUMERO_COMPRA}(?!\w)", sin_anotacion)):
+        s = sin_anotacion
+    else:
+        s = re.sub(
+            rf"\(\s*({_PATRON_NUMERO_COMPRA})\s*({_PATRON_UNIDADES_FINALES_COMPRA})\s*\)$",
+            r"\1 \2", s, flags=re.I)
     s = re.sub(r"\$\s*[\d.,]+", "", s)
     s = "".join(c for c in s if c.isalnum() or c.isspace() or c in "/.,()-")
     s = " ".join(s.split())
 
-    m_inicio = re.match(r"^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?)\s*(.*)$", s)
+    explicita = False
+    m_inicio = re.match(rf"^({_PATRON_NUMERO_COMPRA})\s*(.*)$", s)
     if m_inicio:
         numero, resto = m_inicio.groups()
         palabras = resto.split(maxsplit=1)
@@ -5091,15 +5116,35 @@ def parsear_linea_compra(linea, catalogo_keys=None):
         if explicita:
             resto = palabras[1] if len(palabras) > 1 else ""
         else:
+            # Lista antigua: cantidad inicial sin unidad = piezas.
             unidad = "kg" if "/" in numero else "pieza"
     else:
-        m_final = PATRON_CANTIDAD_FINAL_COMPRA.match(s)
-        if not m_final:
+        # Priorizar la PRIMERA cantidad con unidad. Es fundamental para
+        # "Cebollín 1 mjo 300gr", donde 300gr es una anotación de capacidad.
+        encontrados = list(PATRON_CANTIDAD_INTERMEDIA_COMPRA.finditer(s))
+        if not encontrados:
             return None
-        numero = m_final.group("cantidad")
-        resto = m_final.group("producto")
-        unidad = UNIDADES_COMPRA[normalizar_producto(m_final.group("unidad"))]
+        match = encontrados[0]
+        numero = match.group("cantidad")
+        unidad = UNIDADES_COMPRA[normalizar_producto(match.group("unidad"))]
         explicita = True
+        antes = s[:match.start()].strip()
+        despues = s[match.end():].strip()
+        if not antes:
+            return None
+        # La cantidad de una presentación no es otra línea de pedido.
+        # Si queda "300gr" y se pidieron manojos, conservar ese peso
+        # como detalle, sin multiplicarlo ni mezclarlo con la cantidad.
+        capacidad_posterior = re.fullmatch(
+            rf"(?P<valor>{_PATRON_NUMERO_COMPRA})\s*"
+            r"(?P<medida>kg|kgs|g|gr|grs|gramo|gramos|ml|l|lt|pza|pzas|pz)",
+            despues, flags=re.I)
+        if capacidad_posterior and unidad not in ("kg", "g", "L", "ml", "pieza"):
+            medida = UNIDADES_COMPRA.get(normalizar_producto(capacidad_posterior.group("medida")),
+                                          capacidad_posterior.group("medida").lower())
+            unidad += f" de {capacidad_posterior.group('valor').replace(',', '.')} {medida}"
+            despues = ""
+        resto = (antes + " " + despues).strip()
 
     try:
         cantidad = float(sum(Fraction(p.replace(",", ".")) for p in numero.split()))
@@ -5113,14 +5158,18 @@ def parsear_linea_compra(linea, catalogo_keys=None):
         cantidad, unidad = cantidad / 1000, "L"
     resto = re.sub(r"^de\s+", "", resto, flags=re.I).strip()
 
-    # Una capacidad explícita distingue bolsas de 500 g y bolsas de 1 kg.
-    if unidad not in ("kg", "L", "pieza"):
-        capacidad = re.match(r"^(\d+(?:[.,]\d+)?)\s*(kg|g|gr|ml|l|lt|piezas?|pzas?)\b\s*(?:de\s+)?(.+)$", resto, re.I)
+    # Compatibilidad con "2 bolsas de 500 g espinaca" y "2 cajas de 12 pz huevo".
+    if unidad not in ("kg", "L", "pieza") and " de " not in unidad:
+        capacidad = re.match(
+            rf"^({_PATRON_NUMERO_COMPRA})\s*(kg|kgs|g|gr|grs|ml|l|lt|piezas?|pzas?|pz)\b\s*(?:de\s+)?(.+)$",
+            resto, re.I)
         if capacidad:
             valor, medida, resto = capacidad.groups()
             medida = UNIDADES_COMPRA.get(medida.lower(), medida.lower())
             unidad += f" de {valor.replace(',', '.')} {medida}"
-    sufijo = re.search(r"\s+en\s+(bolsas?|bolsitas?|domos?|domitos?|cajas?|cartones?|manojos?|paquetes?|charolas?)\s*$", resto, re.I)
+    sufijo = re.search(
+        r"\s+en\s+(bolsas?|bolsitas?|domos?|domitos?|cajas?|cartones?|manojos?|paquetes?|charolas?)\s*$",
+        resto, re.I)
     if sufijo and not explicita:
         unidad = UNIDADES_COMPRA[normalizar_producto(sufijo.group(1))]
         resto = resto[:sufijo.start()].strip()
@@ -5145,15 +5194,19 @@ def construir_lista_compra(texto, catalogo_keys, modalidad):
         if not linea:
             continue
         tiene_vineta = bool(re.match(PATRON_VINETA_COMPRA, linea))
-        empieza_cantidad = bool(re.match(r"^[\d½¼¾]", linea))
-        # "Apio 2 kg" sin viñeta debe procesarse como producto, no como cliente.
-        termina_cantidad = bool(PATRON_CANTIDAD_FINAL_COMPRA.match(linea))
-        if not tiene_vineta and not empieza_cantidad and not termina_cantidad:
-            cliente = re.sub(r"^(?:cliente|pedido)\s*:\s*", "", linea, flags=re.I).strip(" :") or "Sin cliente indicado"
-            continue
+        # Los encabezados Markdown **Cliente** no son productos con viñeta '*'.
+        if re.fullmatch(r"\*\*[^*]+\*\*", linea):
+            tiene_vineta = False
+        # Intentar interpretar primero. Una cantidad al final con anotación
+        # "(5000)" antes se confundía con un encabezado de cliente.
         resultado = parsear_linea_compra(linea, catalogo_keys)
         if resultado is None:
-            pendientes.append({"linea": numero, "cliente": cliente, "texto": linea})
+            # Solo las líneas sin viñeta ni cifra representan al cliente.
+            if not tiene_vineta and not re.search(r"\d", linea):
+                encabezado = re.sub(r"^(?:cliente|pedido)\s*:\s*", "", linea, flags=re.I)
+                cliente = encabezado.strip(" #*:_ \t") or "Sin cliente indicado"
+            else:
+                pendientes.append({"linea": numero, "cliente": cliente, "texto": linea})
             continue
         nombre, cantidad, unidad = resultado
         clave = (nombre, unidad)
@@ -5442,9 +5495,10 @@ Macry
 * Espinaca 1 bolsa"""
     with st.expander("Ver ejemplo de formato"):
         st.code(ejemplo, language="text")
-        st.caption("Presentaciones: kg, g, piezas, bolsas, domos, cajas, cartones, conos, manojos y otras. "
-            "Admite cantidad al principio o al final: 500 g cebolla / cebolla 500 g. "
-            "Ejemplo para distinguir tamaños: 2 bolsas de 500 g espinaca. También admite productos sin viñeta.")
+        st.caption("También puedes pegar listas como: Hacienda Tlalpan / - Apio 2pz (2) / "
+            "- Romero limpio 5kg (5000) / - Cebollín 1 mjo 300gr (300) / "
+            "- 20 kg de zanahoria (20000). "
+            "La cifra entre paréntesis no se suma de nuevo. Se aceptan kg, g, pz, paq, mjo, domos y más.")
     texto_compra = st.text_area("Pega los pedidos completos aquí", height=330, placeholder=ejemplo, key="texto_compra")
     st.caption("Calcular nuevamente reinicia las marcas, cantidades compradas y observaciones de esta lista.")
     if st.button("🧮 Calcular lista de compra", type="primary"):
