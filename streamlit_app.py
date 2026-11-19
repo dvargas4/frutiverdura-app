@@ -14,6 +14,8 @@ from uuid import uuid4
 from copy import deepcopy
 import hmac
 import json
+from html import escape as escapar_html
+import streamlit.components.v1 as components
 import sat_cola
 
 # ============================
@@ -5024,6 +5026,18 @@ UNIDADES_COMPRA = {
 }
 PATRON_VINETA_COMPRA = r"^(?:(?:[*•\-]|\d+[.)](?=\s))\s*(?:\[\s*[xX]?\s*\]\s*)?|\[\s*[xX]?\s*\]\s*)"
 
+# Permite "zanahoria 500 g", "apio 2kg", "apio (3 pz)", etc.
+# Se exige unidad explícita al final para no confundir el nombre de un cliente.
+_PATRON_UNIDADES_FINALES_COMPRA = "|".join(
+    sorted((re.escape(unidad) for unidad in UNIDADES_COMPRA), key=len, reverse=True)
+)
+PATRON_CANTIDAD_FINAL_COMPRA = re.compile(
+    rf"^(?P<producto>.+?)\s+\(?\s*(?P<cantidad>\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?)"
+    rf"\s*(?P<unidad>{_PATRON_UNIDADES_FINALES_COMPRA})\s*\)?\.?$",
+    flags=re.I,
+)
+
+
 
 def nombre_producto_compra(descripcion, catalogo_keys):
     """Equivalencias confirmadas y plurales inequívocos, sin adivinar otra variedad."""
@@ -5054,47 +5068,58 @@ def nombre_producto_compra(descripcion, catalogo_keys):
 
 
 def parsear_linea_compra(linea, catalogo_keys=None):
-    """Cantidad solicitada al inicio; presentación independiente del peso final entre ()."""
+    """Cantidad y unidad al principio o al final, sin cambiar presentaciones."""
     from fractions import Fraction
     s = re.sub(PATRON_VINETA_COMPRA, "", linea.strip()).strip()
     s = s.translate(str.maketrans({"½": " 1/2", "¼": " 1/4", "¾": " 3/4"})).strip()
-    # Sólo quitar el peso numérico final, no observaciones/presentaciones textuales.
-    s = re.sub(r"\s*\(\s*[\d.,]+\s*(?:g|gr|gramos)?\s*\)\s*$", "", s, flags=re.I)
+
+    # El texto "2 bolsas de espinaca (500)" tiene un peso informativo que
+    # no debe sustituir a las 2 bolsas solicitadas.
+    if re.match(r"^\d", s):
+        s = re.sub(r"\s*\(\s*[\d.,]+\s*(?:g|gr|gramos)?\s*\)\s*$", "", s, flags=re.I)
     s = re.sub(r"\$\s*[\d.,]+", "", s)
     s = "".join(c for c in s if c.isalnum() or c.isspace() or c in "/.,()-")
     s = " ".join(s.split())
-    m = re.match(r"^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?)\s*(.*)$", s)
-    if not m:
-        return None
-    numero, resto = m.groups()
+
+    m_inicio = re.match(r"^(\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?)\s*(.*)$", s)
+    if m_inicio:
+        numero, resto = m_inicio.groups()
+        palabras = resto.split(maxsplit=1)
+        primera = normalizar_producto(palabras[0]).rstrip(".") if palabras else ""
+        unidad = UNIDADES_COMPRA.get(primera)
+        explicita = unidad is not None
+        if explicita:
+            resto = palabras[1] if len(palabras) > 1 else ""
+        else:
+            unidad = "kg" if "/" in numero else "pieza"
+    else:
+        m_final = PATRON_CANTIDAD_FINAL_COMPRA.match(s)
+        if not m_final:
+            return None
+        numero = m_final.group("cantidad")
+        resto = m_final.group("producto")
+        unidad = UNIDADES_COMPRA[normalizar_producto(m_final.group("unidad"))]
+        explicita = True
+
     try:
         cantidad = float(sum(Fraction(p.replace(",", ".")) for p in numero.split()))
     except (ValueError, ZeroDivisionError, OverflowError):
         return None
     if cantidad <= 0 or not resto:
         return None
-    palabras = resto.split(maxsplit=1)
-    primera = normalizar_producto(palabras[0]).rstrip(".")
-    unidad = UNIDADES_COMPRA.get(primera)
-    explicita = unidad is not None
-    if explicita:
-        resto = palabras[1] if len(palabras) > 1 else ""
-    else:
-        unidad = "kg" if "/" in numero else "pieza"
     if unidad == "g":
         cantidad, unidad = cantidad / 1000, "kg"
     elif unidad == "ml":
         cantidad, unidad = cantidad / 1000, "L"
     resto = re.sub(r"^de\s+", "", resto, flags=re.I).strip()
 
-    # Una capacidad explícita distingue, por ejemplo, bolsas de 500 g y de 1 kg.
+    # Una capacidad explícita distingue bolsas de 500 g y bolsas de 1 kg.
     if unidad not in ("kg", "L", "pieza"):
         capacidad = re.match(r"^(\d+(?:[.,]\d+)?)\s*(kg|g|gr|ml|l|lt|piezas?|pzas?)\b\s*(?:de\s+)?(.+)$", resto, re.I)
         if capacidad:
             valor, medida, resto = capacidad.groups()
             medida = UNIDADES_COMPRA.get(medida.lower(), medida.lower())
             unidad += f" de {valor.replace(',', '.')} {medida}"
-    # También conservar '2 espinacas en bolsa', sin convertir su presentación.
     sufijo = re.search(r"\s+en\s+(bolsas?|bolsitas?|domos?|domitos?|cajas?|cartones?|manojos?|paquetes?|charolas?)\s*$", resto, re.I)
     if sufijo and not explicita:
         unidad = UNIDADES_COMPRA[normalizar_producto(sufijo.group(1))]
@@ -5104,8 +5129,6 @@ def parsear_linea_compra(linea, catalogo_keys=None):
     if catalogo_keys is None:
         catalogo_keys = list(st.session_state.get("precios_dict", {}))
     nombre = nombre_producto_compra(resto, catalogo_keys)
-    # Si el catálogo llama 'bolsa espinaca' a la presentación, agrupar bajo
-    # espinaca sólo cuando la unidad ya dice bolsa; nunca perder la presentación.
     if unidad.split(" de ")[0] in ("bolsa", "domo", "caja", "cartón", "manojo", "paquete"):
         prefijo = normalizar_producto(unidad.split(" de ")[0]) + " "
         if normalizar_producto(nombre).startswith(prefijo):
@@ -5123,7 +5146,9 @@ def construir_lista_compra(texto, catalogo_keys, modalidad):
             continue
         tiene_vineta = bool(re.match(PATRON_VINETA_COMPRA, linea))
         empieza_cantidad = bool(re.match(r"^[\d½¼¾]", linea))
-        if not tiene_vineta and not empieza_cantidad:
+        # "Apio 2 kg" sin viñeta debe procesarse como producto, no como cliente.
+        termina_cantidad = bool(PATRON_CANTIDAD_FINAL_COMPRA.match(linea))
+        if not tiene_vineta and not empieza_cantidad and not termina_cantidad:
             cliente = re.sub(r"^(?:cliente|pedido)\s*:\s*", "", linea, flags=re.I).strip(" :") or "Sin cliente indicado"
             continue
         resultado = parsear_linea_compra(linea, catalogo_keys)
@@ -5194,6 +5219,137 @@ def texto_checklist_compra(lista):
         for pendiente in lista["no_parseables"]:
             lineas.append(f"Línea {pendiente['linea']} - {pendiente['cliente']}: {pendiente['texto']}")
     return "\n".join(lineas).rstrip()
+
+
+
+def productos_solo_nombres_compra(lista):
+    """Un producto por renglón, sin viñetas, cifras, títulos o repetidos."""
+    nombres = dict.fromkeys(item["producto"] for item in lista["items"])
+    return "\n".join(nombre.title() for nombre in nombres)
+
+
+def precio_numero_compra(valor):
+    """Mostrar la cifra original por unidad, sin forzar centavos innecesarios."""
+    return f"{float(valor):,.2f}".rstrip("0").rstrip(".")
+
+
+def tabla_precios_lista_compra(lista, precios, costos):
+    """Una entrada por producto: costo < venta, con unidad base del catálogo."""
+    filas, sin_precio = [], []
+    for nombre in dict.fromkeys(item["producto"] for item in lista["items"]):
+        clave = nombre if nombre in precios and nombre in costos else resolver_clave_catalogo(nombre, list(precios))
+        if clave not in precios or clave not in costos:
+            sin_precio.append(nombre.title())
+            continue
+        unidad = unidad_base_producto(clave, precios)
+        if unidad not in ("kg", "pz", "costal"):
+            sin_precio.append(nombre.title())
+            continue
+        costo = costos[clave]["costo_unitario"]
+        precio = precios[clave]["precio_unitario"]
+        filas.append(f"{nombre.title()} {precio_numero_compra(costo)} < {precio_numero_compra(precio)} {unidad}")
+    mitad = (len(filas) + 1) // 2
+    izquierda, derecha = filas[:mitad], filas[mitad:]
+    matriz = [(izquierda[i], derecha[i] if i < len(derecha) else "") for i in range(mitad)]
+    return matriz, sin_precio
+
+
+def tabla_para_pegar_notas(lista, precios, costos):
+    """HTML copiable como tabla nativa en Notes, más texto simple de respaldo."""
+    nombres = productos_solo_nombres_compra(lista)
+    matriz, faltantes = tabla_precios_lista_compra(lista, precios, costos)
+    estilo_tabla = 'border-collapse:collapse;width:100%;font-family:Arial,sans-serif;font-size:15px;'
+    estilo_celda = 'border:1px solid #999;padding:9px 8px;vertical-align:top;'
+    cuerpo = "".join(
+        f'<tr><td style="{estilo_celda}">{escapar_html(izq)}</td>'
+        f'<td style="{estilo_celda}">{escapar_html(der)}</td></tr>'
+        for izq, der in matriz
+    )
+    html_tabla = f'<table id="precios-compra" style="{estilo_tabla}"><tbody>{cuerpo}</tbody></table>'
+    tsv = "\n".join(f"{izq}\t{der}" for izq, der in matriz)
+    # JSON escapado para no permitir que nombres del catálogo rompan el script.
+    data_nombres = json.dumps(nombres, ensure_ascii=True).replace("<", "\\u003c")
+    data_tabla = json.dumps(tsv, ensure_ascii=True).replace("<", "\\u003c")
+    documento = r"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark} body{margin:0;font-family:Arial,sans-serif;background:transparent;color:inherit}
+.acciones{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+button{border:0;border-radius:7px;background:#27734d;color:white;padding:11px 13px;font-weight:600;cursor:pointer;font-size:14px}
+button:disabled{opacity:.45;cursor:not-allowed}
+#estado{min-height:18px;font-size:12px;margin-bottom:9px}
+#precios-compra{table-layout:fixed;width:100%}
+#precios-compra td{overflow-wrap:anywhere;width:50%}
+details{margin:10px 0;font-size:13px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:Arial,sans-serif;font-size:13px}
+</style></head><body>
+<div class="acciones">
+  <button type="button" id="copiar-nombres">Copiar solo nombres</button>
+  <button type="button" id="copiar-tabla" __DISABLED__>Copiar tabla de costos y venta</button>
+</div>
+<div id="estado" role="status" aria-live="polite"></div>
+__TABLA__
+<details><summary>Ver lista de solo nombres</summary><pre id="nombres-vista">__NOMBRES_VISIBLES__</pre></details>
+<script>
+const nombres = __NOMBRES_JSON__;
+const textoTabla = __TABLA_JSON__;
+const elementoTabla = document.getElementById('precios-compra');
+const estado = document.getElementById('estado');
+function copiarAlternativa(esTabla) {
+  if (esTabla) {
+    const seleccion = window.getSelection();
+    const rango = document.createRange();
+    rango.selectNode(elementoTabla);
+    seleccion.removeAllRanges();
+    seleccion.addRange(rango);
+    const resultado = document.execCommand('copy');
+    seleccion.removeAllRanges();
+    return resultado;
+  }
+  const area = document.createElement('textarea');
+  area.value = nombres;
+  area.style.position = 'fixed';
+  area.style.top = '-10000px';
+  document.body.appendChild(area);
+  area.focus(); area.select();
+  area.setSelectionRange(0, area.value.length);
+  const resultado = document.execCommand('copy');
+  area.remove();
+  return resultado;
+}
+async function copiar(esTabla) {
+  estado.textContent = '';
+  try {
+    if (esTabla && navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([elementoTabla.outerHTML], {type:'text/html'}),
+        'text/plain': new Blob([textoTabla], {type:'text/plain'})
+      })]);
+    } else if (!esTabla && navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(nombres);
+    } else if (!copiarAlternativa(esTabla)) {
+      throw new Error('No se pudo acceder al portapapeles');
+    }
+    estado.textContent = esTabla ? 'Tabla copiada. Pégala en Notas.' : 'Nombres copiados. Pégalos en Notas.';
+  } catch (error) {
+    try {
+      if (copiarAlternativa(esTabla)) {
+        estado.textContent = 'Copiado. Pégalo en Notas.';
+        return;
+      }
+    } catch (_) {}
+    estado.textContent = 'El navegador bloqueó la copia directa. Usa la opción de copia manual debajo.';
+  }
+}
+document.getElementById('copiar-nombres').addEventListener('click',()=>copiar(false));
+document.getElementById('copiar-tabla').addEventListener('click',()=>copiar(true));
+</script></body></html>"""
+    documento = (documento.replace("__TABLA__", html_tabla)
+        .replace("__DISABLED__", "" if matriz else "disabled")
+        .replace("__NOMBRES_VISIBLES__", escapar_html(nombres))
+        .replace("__NOMBRES_JSON__", data_nombres)
+        .replace("__TABLA_JSON__", data_tabla))
+    return documento, nombres, tsv, faltantes, len(matriz)
 
 
 def generar_paginas_compra(lista):
@@ -5281,12 +5437,13 @@ Lulú
 * 1 cartón de huevo
 
 Macry
-* 500 g cebolla
-* 4 piezas de cebolla
-* 1 bolsa de espinaca"""
+* Cebolla 500 g
+* Cebolla 4 piezas
+* Espinaca 1 bolsa"""
     with st.expander("Ver ejemplo de formato"):
         st.code(ejemplo, language="text")
         st.caption("Presentaciones: kg, g, piezas, bolsas, domos, cajas, cartones, conos, manojos y otras. "
+            "Admite cantidad al principio o al final: 500 g cebolla / cebolla 500 g. "
             "Ejemplo para distinguir tamaños: 2 bolsas de 500 g espinaca. También admite productos sin viñeta.")
     texto_compra = st.text_area("Pega los pedidos completos aquí", height=330, placeholder=ejemplo, key="texto_compra")
     st.caption("Calcular nuevamente reinicia las marcas, cantidades compradas y observaciones de esta lista.")
@@ -5360,10 +5517,21 @@ Macry
                 st.session_state.pop("compra_exportacion", None)
                 st.rerun()
             st.divider()
-            st.markdown("**Copiar y descargar checklist completa**")
-            with st.expander("📋 Copiar lista para WhatsApp, Notas u otra app"):
-                st.caption("Usa el botón de copiar de la esquina superior derecha del texto y pégalo en tu app. "
-                    "También puedes seleccionar el texto desde tu dispositivo.")
+            st.markdown("**📋 Copiar y pegar en Notas del iPhone**")
+            st.caption("Primer botón: solo los nombres, uno por renglón. Segundo botón: tabla de dos columnas "
+                "con costo < precio de venta y unidad registrada. Los precios son unitarios del catálogo activo.")
+            html_copia, nombres_copia, texto_tabla_copia, faltantes_precio, numero_filas = tabla_para_pegar_notas(
+                lc, st.session_state.precios_dict, st.session_state.costos_dict)
+            components.html(html_copia, height=min(850, max(180, numero_filas * 50 + 125)), scrolling=True)
+            if faltantes_precio:
+                st.warning("Sin costo y precio de venta en el catálogo activo: " + ", ".join(faltantes_precio) +
+                    ". Estos productos sí aparecen en la lista de solo nombres; no se inventaron precios.")
+            with st.expander("Copia manual si Safari bloquea los botones"):
+                st.caption("Solo nombres. Usa el icono de copiar del bloque:")
+                st.code(nombres_copia, language="text", wrap_lines=True)
+                st.caption("Tabla en texto, con dos columnas separadas por tabulaciones:")
+                st.code(texto_tabla_copia, language="text", wrap_lines=False)
+            with st.expander("📋 Copiar checklist completa con cantidades y clientes"):
                 st.code(texto_checklist_compra(lc), language="text", wrap_lines=True)
 
             filas = filas_exportar_compra(lc)
