@@ -6021,7 +6021,7 @@ def categorizar_producto(nombre):
         "jalapeño", "jalapeno", "serrano", "habanero",
         "poblano", "guajillo", "ancho", "pasilla",
         "morita", "chipotle", "árbol", "arbol",
-        "cascabel", "manzano"
+        "cascabel", "manzano",
     ]):
         return ("CHILES", 3)
 
@@ -6093,7 +6093,7 @@ def categorizar_producto(nombre):
                 "cúrcuma", "curcuma", "yuca", "jícama", "jicama",
                 "verdolaga", "verdolagas", "huauzontle", "huauzontles",
                 "quelite", "quelites", "romerito", "romeritos",
-                "flor de calabaza", "huitlacoche", "cuitlacoche", "maíz", "maiz"]
+                "flor de calabaza", "huitlacoche", "cuitlacoche", "maíz", "maiz","enoki"]
     if any(re.search(rf"\b{k}\b", n) for k in verduras):
         return ("VERDURAS", 2)
 
