@@ -5832,7 +5832,7 @@ CATEGORIAS_CONFIRMADAS = {
     "quinoa": "GRANOS, LEGUMBRES Y SEMILLAS",
     "alegrias": "ABARROTES Y REPOSTERÍA",
     "tortillinas": "PAN Y TORTILLAS",
-    "Bimbo Blanco Grande": "PAN Y TORTILLAS",
+    "bimbo blanco grande": "PAN Y TORTILLAS",
     "japones enchilado": "GRANOS, LEGUMBRES Y SEMILLAS",
     "fruta mixta": "GRANOS, LEGUMBRES Y SEMILLAS",
     "canela natural en polvo": "ESPECIAS Y CONDIMENTOS",
