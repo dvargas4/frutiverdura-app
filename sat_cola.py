@@ -1,4 +1,12 @@
+"""Cola de trabajos del SAT compartida entre Streamlit y el agente local.
 
+Solo se guardan datos del pedido. La e.firma y la contraseña nunca se
+transfieren a Google Sheets ni a Streamlit Cloud.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
 import hmac
 import math
 import json
