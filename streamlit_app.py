@@ -2563,7 +2563,7 @@ with st.sidebar:
     if st.session_state.get("catalogo_cargado") == modalidad:
         st.success(f"{modalidad}: {len(st.session_state.precios_dict)} productos cargados")
     else:
-        st.info(f"Carga {modalidad} para comenzar. No se usarán precios de otra hoja.")
+        st.info(f"Carga {modalidad} para usar las funciones de precios. Facturación SAT está disponible sin cargarlo.")
     with st.expander("➕ Agregar producto nuevo"):
         nuevo_guardado = formulario_nuevo_producto("panel_lateral")
         if nuevo_guardado:
@@ -2629,10 +2629,8 @@ st.title("Frutiverdura a Domicilio")
 st.caption(f"Lista activa: {st.session_state['catalogo_activo']} · "
     f"Hoja: {CATALOGOS[st.session_state['catalogo_activo']]['hoja']}")
 
-if (st.session_state.get("catalogo_cargado") != st.session_state["catalogo_activo"]
-        or not st.session_state.precios_dict):
-    st.warning("⚠️ Primero carga el catálogo desde el panel lateral.")
-    st.stop()
+catalogo_disponible = (st.session_state.get("catalogo_cargado") == st.session_state["catalogo_activo"]
+                      and bool(st.session_state.precios_dict))
 
 tab_pegar, tab_factura, tab_modificar, tab_resumen, tab_analisis, tab_mayoreo, tab_catalogo, tab_sat = st.tabs(
     ["Tickets sin factura", "Factura", "✏️ Modificar", "📊 Resumen y Descarga",
@@ -3334,63 +3332,66 @@ def buscar_match_catalogo(descripcion, catalogo_keys, umbral=0.7):
 
 
 with tab_pegar:
-    # Sufijo dinámico para los keys de los widgets. Al incrementar el contador
-    # (después de generar tickets), los widgets se reinstancian vacíos.
-    rk = st.session_state.pegar_reset_count
-    revision_preview = st.session_state.get("pegar_preview_revision", 0)
+    if not catalogo_disponible:
+        st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
+    else:
+        # Sufijo dinámico para los keys de los widgets. Al incrementar el contador
+        # (después de generar tickets), los widgets se reinstancian vacíos.
+        rk = st.session_state.pegar_reset_count
+        revision_preview = st.session_state.get("pegar_preview_revision", 0)
 
-    st.subheader("Tickets sin factura")
-    st.caption(
-        "Pega solo la lista de productos. El nombre del cliente y el contacto los pones aquí arriba. "
-        "Si pegas varios clientes, sepáralos con línea en blanco y pon el nombre arriba de cada lista."
-    )
-
-    # Selector de fecha del pedido (para registrar pedidos pasados al histórico)
-    col_f1, col_f2 = st.columns([1, 2])
-    with col_f1:
-        opcion_fecha = st.radio(
-            "Fecha del pedido",
-            ["Hoy", "Fecha anterior"],
-            horizontal=True,
-            key="opcion_fecha_pedido",
+        st.subheader("Tickets sin factura")
+        st.caption(
+            "Pega solo la lista de productos. El nombre del cliente y el contacto los pones aquí arriba. "
+            "Si pegas varios clientes, sepáralos con línea en blanco y pon el nombre arriba de cada lista."
         )
-    with col_f2:
-        hoy_mx = datetime.now(pytz.timezone(ZONA_HORARIA)).date()
-        if opcion_fecha == "Fecha anterior":
-            fecha_pedido = st.date_input(
-                "Selecciona la fecha",
-                value=hoy_mx,
-                max_value=hoy_mx,
-                key="fecha_pedido_custom",
+
+        # Selector de fecha del pedido (para registrar pedidos pasados al histórico)
+        col_f1, col_f2 = st.columns([1, 2])
+        with col_f1:
+            opcion_fecha = st.radio(
+                "Fecha del pedido",
+                ["Hoy", "Fecha anterior"],
+                horizontal=True,
+                key="opcion_fecha_pedido",
             )
-            st.caption("⚠️ Los tickets se guardarán con esta fecha en el histórico.")
-        else:
-            fecha_pedido = hoy_mx
-            st.caption(f"📅 Usando fecha actual: {hoy_mx.strftime('%d/%m/%Y')}")
+        with col_f2:
+            hoy_mx = datetime.now(pytz.timezone(ZONA_HORARIA)).date()
+            if opcion_fecha == "Fecha anterior":
+                fecha_pedido = st.date_input(
+                    "Selecciona la fecha",
+                    value=hoy_mx,
+                    max_value=hoy_mx,
+                    key="fecha_pedido_custom",
+                )
+                st.caption("⚠️ Los tickets se guardarán con esta fecha en el histórico.")
+            else:
+                fecha_pedido = hoy_mx
+                st.caption(f"📅 Usando fecha actual: {hoy_mx.strftime('%d/%m/%Y')}")
 
-    # Campos rápidos arriba
-    col_n, col_c, col_e = st.columns([2, 1, 1])
-    with col_n:
-        nombre_rapido = st.text_input(
-            "Nombre del cliente (si pegas un solo pedido)",
-            key=f"rapido_cliente_{rk}",
-            placeholder="ej: Abue Lucero",
-        )
-    with col_c:
-        contacto_default = st.selectbox(
-            "Contacto",
-            list(CONTACTOS.keys()),
-            key="pegar_contacto",
-        )
-    with col_e:
-        envio_rapido = st.checkbox("Lleva envío", key=f"rapido_envio_{rk}", value=False)
+        # Campos rápidos arriba
+        col_n, col_c, col_e = st.columns([2, 1, 1])
+        with col_n:
+            nombre_rapido = st.text_input(
+                "Nombre del cliente (si pegas un solo pedido)",
+                key=f"rapido_cliente_{rk}",
+                placeholder="ej: Abue Lucero",
+            )
+        with col_c:
+            contacto_default = st.selectbox(
+                "Contacto",
+                list(CONTACTOS.keys()),
+                key="pegar_contacto",
+            )
+        with col_e:
+            envio_rapido = st.checkbox("Lleva envío", key=f"rapido_envio_{rk}", value=False)
 
-    ejemplo_simple = """-[x] 1 de papa (500)
+        ejemplo_simple = """-[x] 1 de papa (500)
 -[x] 5 pz de lechuga (5)
 -[x] 2 de jitomate (2000)
 -[x] bolsa de apio (1)"""
 
-    ejemplo_multi = """Abue Lucero
+        ejemplo_multi = """Abue Lucero
 * 1k dominico (1130)
 * 4 zanahorias (529)
 
@@ -3398,293 +3399,293 @@ Laura Canales
 * 2 Kg Limón (2029)
 * 1 Kg Jitomate (1025)"""
 
-    with st.expander("Ver formatos aceptados"):
-        st.markdown("**Un solo pedido (escribe el nombre arriba):**")
-        st.code(ejemplo_simple, language="text")
-        st.markdown("**Varios pedidos (nombres dentro del texto):**")
-        st.code(ejemplo_multi, language="text")
+        with st.expander("Ver formatos aceptados"):
+            st.markdown("**Un solo pedido (escribe el nombre arriba):**")
+            st.code(ejemplo_simple, language="text")
+            st.markdown("**Varios pedidos (nombres dentro del texto):**")
+            st.code(ejemplo_multi, language="text")
 
-    texto_pegado = st.text_area(
-        "Pega aquí",
-        height=300,
-        placeholder=ejemplo_simple,
-        key=f"texto_pegado_{rk}",
-    )
-
-    clientes_con_envio = st.text_input(
-        "Si pegaste varios pedidos, lista aquí los clientes con envío (separados por coma)",
-        placeholder="ej: Laura, Macry",
-        key=f"pegar_envio_multi_{rk}",
-    )
-
-    # Auto-procesar en cuanto haya texto suficiente
-    procesar = st.button("🔍 Procesar pedido(s)", type="primary")
-
-    if procesar:
-        if not texto_pegado.strip():
-            st.warning("Pega al menos un pedido.")
-        else:
-            texto = texto_pegado.strip()
-            envios_set = {
-                e.strip().lower() for e in clientes_con_envio.split(",") if e.strip()
-            }
-            catalogo_keys = list(st.session_state.precios_dict.keys())
-            preview = []
-
-            # Detectar formato: ¿empieza con viñeta? -> es un solo cliente y el nombre está arriba
-            primera_linea = texto.split("\n", 1)[0].strip()
-            es_pedido_unico = bool(nombre_rapido.strip()) or bool(re.match(r"^(?:(?:[\*\-\u2022]|\d+[\.\)])\s*(?:\[\s*[xX]?\s*\]\s*)?|\[\s*[xX]?\s*\]\s*)", primera_linea))
-
-            if es_pedido_unico:
-                # Modo simple: un solo cliente, nombre del campo de arriba
-                cliente_final = nombre_rapido.strip() or "Cliente"
-                # Inyectar el nombre al inicio para que el parser funcione igual
-                bloque = f"{cliente_final}\n{texto}"
-                cliente, productos_raw = parsear_bloque_pedido(bloque)
-                if cliente and productos_raw:
-                    productos_match = []
-                    for desc, gramos, origen_cantidad in productos_raw:
-                        productos_match.append(construir_producto_preview(
-                            desc, gramos, catalogo_keys, st.session_state.precios_dict,
-                            origen_cantidad=origen_cantidad))
-                    preview.append({
-                        "cliente": cliente,
-                        "lleva_envio": envio_rapido,
-                        "productos": productos_match,
-                    })
-            else:
-                # Modo multi: separar por línea en blanco, primera línea de cada bloque es el nombre
-                bloques = [b for b in re.split(r"\n\s*\n", texto) if b.strip()]
-                for bloque in bloques:
-                    cliente, productos_raw = parsear_bloque_pedido(bloque)
-                    if not cliente or not productos_raw:
-                        continue
-                    lleva_envio = any(e in cliente.lower() for e in envios_set)
-                    productos_match = []
-                    for desc, gramos, origen_cantidad in productos_raw:
-                        productos_match.append(construir_producto_preview(
-                            desc, gramos, catalogo_keys, st.session_state.precios_dict,
-                            origen_cantidad=origen_cantidad))
-                    preview.append({
-                        "cliente": cliente,
-                        "lleva_envio": lleva_envio,
-                        "productos": productos_match,
-                    })
-
-            if not preview:
-                st.error("No se pudieron detectar productos. Escribe (cantidad) según la UNIDAD registrada en Google Sheets.")
-            else:
-                revision_preview += 1
-                st.session_state["pegar_preview_revision"] = revision_preview
-                st.session_state["preview_pedidos"] = preview
-                # Si TODO matcheó perfecto, mostrar mensaje verde
-                total_prods = sum(len(p["productos"]) for p in preview)
-                no_match = sum(
-                    1 for p in preview for prod in p["productos"]
-                    if producto_pendiente_preview(prod, st.session_state.precios_dict, st.session_state.costos_dict)
-                )
-                if no_match == 0:
-                    st.success(
-                        f"✅ {total_prods} productos detectados, todos con producto y cantidad. "
-                        "Revisa abajo y dale 'Generar' si todo está bien."
-                    )
-                else:
-                    st.warning(
-                        f"⚠️ {total_prods - no_match}/{total_prods} productos completos. "
-                        f"Faltan {no_match} por revisar (corrige abajo)."
-                    )
-
-    # Mostrar y editar preview
-    if "preview_pedidos" in st.session_state and st.session_state["preview_pedidos"]:
-        st.divider()
-        st.markdown("### Vista previa - corrige los matches incorrectos")
-        st.caption(
-            "Si algún producto quedó mal asignado, cámbialo del dropdown. "
-            "Producto no encontrado: asígnalo, créalo o elige (omitir). "
-            "Los paréntesis son gramos si UNIDAD=kg, piezas si UNIDAD=pz o costales si UNIDAD=costal."
+        texto_pegado = st.text_area(
+            "Pega aquí",
+            height=300,
+            placeholder=ejemplo_simple,
+            key=f"texto_pegado_{rk}",
         )
 
-        catalogo_keys = sorted(st.session_state.precios_dict.keys())
+        clientes_con_envio = st.text_input(
+            "Si pegaste varios pedidos, lista aquí los clientes con envío (separados por coma)",
+            placeholder="ej: Laura, Macry",
+            key=f"pegar_envio_multi_{rk}",
+        )
 
-        for i, ped in enumerate(st.session_state["preview_pedidos"]):
-            no_match = sum(producto_pendiente_preview(p, st.session_state.precios_dict, st.session_state.costos_dict) for p in ped["productos"])
-            con_match = sum(not p.get("omitido") for p in ped["productos"]) - no_match
+        # Auto-procesar en cuanto haya texto suficiente
+        procesar = st.button("🔍 Procesar pedido(s)", type="primary")
 
-            label = f"**{ped['cliente']}** — {con_match} productos OK"
-            if no_match > 0:
-                label += f", ⚠️ {no_match} por revisar"
-            if ped["lleva_envio"]:
-                label += " 🚚 envío"
+        if procesar:
+            if not texto_pegado.strip():
+                st.warning("Pega al menos un pedido.")
+            else:
+                texto = texto_pegado.strip()
+                envios_set = {
+                    e.strip().lower() for e in clientes_con_envio.split(",") if e.strip()
+                }
+                catalogo_keys = list(st.session_state.precios_dict.keys())
+                preview = []
 
-            with st.expander(label, expanded=(no_match > 0)):
-                # Toggle de envío
-                ped["lleva_envio"] = st.checkbox(
-                    "Lleva envío",
-                    value=ped["lleva_envio"],
-                    key=f"pegar_{rk}_{revision_preview}_prev_envio_{i}",
-                )
+                # Detectar formato: ¿empieza con viñeta? -> es un solo cliente y el nombre está arriba
+                primera_linea = texto.split("\n", 1)[0].strip()
+                es_pedido_unico = bool(nombre_rapido.strip()) or bool(re.match(r"^(?:(?:[\*\-\u2022]|\d+[\.\)])\s*(?:\[\s*[xX]?\s*\]\s*)?|\[\s*[xX]?\s*\]\s*)", primera_linea))
 
-                for j, prod in enumerate(ped["productos"]):
-                    col1, col2, col3 = st.columns([3, 3, 1])
-                    with col1:
-                        etiqueta = str(prod["descripcion_original"])
-                        if tiene_indicador_empaque(prod["descripcion_original"]):
-                            etiqueta = "📦 " + etiqueta
-                        st.text(etiqueta)
-                    with col2:
-                        opciones = ["Producto no encontrado", "(omitir)", "➕ Crear nuevo producto"] + catalogo_keys
-                        nuevo_match = seleccionar_producto_preview(prod, opciones, f"pegar_{rk}_{revision_preview}_prev_match_{i}_{j}")
-                        prod["omitido"] = nuevo_match == "(omitir)"
-                        if nuevo_match in ("(omitir)", "Producto no encontrado"):
-                            prod["match"] = None
-                        elif nuevo_match == "➕ Crear nuevo producto":
-                            prod["match"] = "__nuevo__"
-                        else:
-                            prod["match"] = nuevo_match
-                    with col3:
-                        editar_cantidad_preview(prod, f"pegar_{rk}_{revision_preview}_prev_cant_{i}_{j}", st.session_state.precios_dict)
-                    if not prod.get("omitido"):
-                        if prod.get("aviso_unidad"):
-                            st.warning(prod["aviso_unidad"])
-                        if prod["match"] is None:
-                            st.error("Producto no encontrado en esta lista. Asígnalo o crea uno nuevo.")
-                        if not cantidad_valida_preview(prod, st.session_state.precios_dict):
-                            st.warning("Cantidad pendiente. Introduce gramos, piezas o costales según la unidad de la hoja.")
-                    if prod["match"] in st.session_state.precios_dict and prod["match"] in st.session_state.costos_dict:
-                        cant, unidad = cantidad_y_unidad_preview(prod, st.session_state.precios_dict)
-                        linea_base = calcular_linea_catalogo(prod["match"], cant,
-                            st.session_state.precios_dict, st.session_state.costos_dict, unidad)
-                        tarifa = st.session_state.precios_dict[prod["match"]]["precio_unitario"]
-                        divisor = 1000 if unidad == "g" else 1
-                        st.caption(f"{cant:g} {unidad} × ${tarifa:,.2f}/{st.session_state.precios_dict[prod['match']]['unidad_base']}" +
-                                   (" ÷ 1,000" if divisor == 1000 else "") +
-                                   f" = ${linea_base[3]:,.2f} de venta base")
-                    if prod["match"] == "__nuevo__":
-                        formulario_producto_preview(prod, f"pegar_{rk}_{revision_preview}_nuevo_{i}_{j}",
-                            f"pegar_{rk}_{revision_preview}_prev_match_{i}_{j}")
-
-                ped["productos_calculados"] = lineas_desde_preview(ped["productos"],
-                    st.session_state.precios_dict, st.session_state.costos_dict)
-
-                # ---- Descuento (solo si tiene MIN_PRODUCTOS_DESCUENTO+ productos válidos) ----
-                productos_validos = [
-                    p for p in ped["productos"]
-                    if p["match"]
-                    and p["match"] in st.session_state.precios_dict
-                    and p["match"] in st.session_state.costos_dict
-                    and cantidad_valida_preview(p, st.session_state.precios_dict)
-                ]
-
-                if len(productos_validos) >= MIN_PRODUCTOS_DESCUENTO:
-                    # Calcular subtotales con productos válidos para saber el descuento máximo
-                    subtotal_costo_prev = sum(p[2] for p in ped["productos_calculados"])
-                    subtotal_venta_prev = sum(p[3] for p in ped["productos_calculados"])
-                    costo_envio_prev = calcular_totales(
-                        ped["productos_calculados"], ped["lleva_envio"])["costo_envio"]
-                    utilidad_prev = subtotal_venta_prev + costo_envio_prev - subtotal_costo_prev
-                    util_min = subtotal_costo_prev * UTILIDAD_MINIMA_PCT
-                    max_descuento = utilidad_prev - util_min
-
-                    if max_descuento > 0:
-                        st.markdown(
-                            f"💰 Elegible a descuento ({len(productos_validos)} productos). "
-                            f"Máximo aplicable: **${max_descuento:,.2f}**"
-                        )
-                        clave_desc = f"pegar_{rk}_{revision_preview}_prev_desc_{i}"
-                        st.session_state[clave_desc] = min(float(max_descuento), max(0.0,
-                            float(st.session_state.get(clave_desc, ped.get("descuento", 0.0)))))
-                        ped["descuento"] = st.number_input(
-                            "Descuento a aplicar", min_value=0.0,
-                            max_value=float(max_descuento), step=5.0, key=clave_desc)
-
-                    else:
-                        ped["descuento"] = 0.0
+                if es_pedido_unico:
+                    # Modo simple: un solo cliente, nombre del campo de arriba
+                    cliente_final = nombre_rapido.strip() or "Cliente"
+                    # Inyectar el nombre al inicio para que el parser funcione igual
+                    bloque = f"{cliente_final}\n{texto}"
+                    cliente, productos_raw = parsear_bloque_pedido(bloque)
+                    if cliente and productos_raw:
+                        productos_match = []
+                        for desc, gramos, origen_cantidad in productos_raw:
+                            productos_match.append(construir_producto_preview(
+                                desc, gramos, catalogo_keys, st.session_state.precios_dict,
+                                origen_cantidad=origen_cantidad))
+                        preview.append({
+                            "cliente": cliente,
+                            "lleva_envio": envio_rapido,
+                            "productos": productos_match,
+                        })
                 else:
-                    # No elegible: ni se muestra ni se aplica
-                    ped["descuento"] = 0.0
+                    # Modo multi: separar por línea en blanco, primera línea de cada bloque es el nombre
+                    bloques = [b for b in re.split(r"\n\s*\n", texto) if b.strip()]
+                    for bloque in bloques:
+                        cliente, productos_raw = parsear_bloque_pedido(bloque)
+                        if not cliente or not productos_raw:
+                            continue
+                        lleva_envio = any(e in cliente.lower() for e in envios_set)
+                        productos_match = []
+                        for desc, gramos, origen_cantidad in productos_raw:
+                            productos_match.append(construir_producto_preview(
+                                desc, gramos, catalogo_keys, st.session_state.precios_dict,
+                                origen_cantidad=origen_cantidad))
+                        preview.append({
+                            "cliente": cliente,
+                            "lleva_envio": lleva_envio,
+                            "productos": productos_match,
+                        })
 
-                resumen = calcular_totales(ped["productos_calculados"],
-                    ped["lleva_envio"], ped.get("descuento", 0.0))
-                st.metric("Total del pedido", f"${resumen['nuevo_total']:,.2f}")
-                if ped["lleva_envio"]:
-                    if any(unidad_visual_linea(p) in ("pz", "costal") and p[1] <= 0 for p in ped["productos_calculados"]):
-                        st.warning("Hay piezas/costales sin peso equivalente. No contarán para alcanzar 35 kg de envío gratis.")
-                    st.caption(f"Peso conocido del pedido: {resumen['peso_kg']:g} kg · " +
-                        ("Envío gratis por superar 35 kg" if resumen["envio_gratis"] else
-                         f"Envío: ${resumen['costo_envio']:,.2f}"))
+                if not preview:
+                    st.error("No se pudieron detectar productos. Escribe (cantidad) según la UNIDAD registrada en Google Sheets.")
+                else:
+                    revision_preview += 1
+                    st.session_state["pegar_preview_revision"] = revision_preview
+                    st.session_state["preview_pedidos"] = preview
+                    # Si TODO matcheó perfecto, mostrar mensaje verde
+                    total_prods = sum(len(p["productos"]) for p in preview)
+                    no_match = sum(
+                        1 for p in preview for prod in p["productos"]
+                        if producto_pendiente_preview(prod, st.session_state.precios_dict, st.session_state.costos_dict)
+                    )
+                    if no_match == 0:
+                        st.success(
+                            f"✅ {total_prods} productos detectados, todos con producto y cantidad. "
+                            "Revisa abajo y dale 'Generar' si todo está bien."
+                        )
+                    else:
+                        st.warning(
+                            f"⚠️ {total_prods - no_match}/{total_prods} productos completos. "
+                            f"Faltan {no_match} por revisar (corrige abajo)."
+                        )
 
-        st.divider()
-
-        # Detectar productos sin asignar ANTES de mostrar botón de generar
-        productos_sin_asignar = []
-        for ped in st.session_state["preview_pedidos"]:
-            for prod in ped["productos"]:
-                if producto_pendiente_preview(prod, st.session_state.precios_dict,
-                                               st.session_state.costos_dict):
-                    productos_sin_asignar.append({
-                        "cliente": ped["cliente"],
-                        "descripcion": prod["descripcion_original"],
-                        "cantidad_txt": preview_texto_cantidad(prod, st.session_state.precios_dict),
-                    })
-
-        if productos_sin_asignar:
-            st.error(
-                f"⚠️ Hay {len(productos_sin_asignar)} productos pendientes de revisar. "
-                "Asigna o crea cada producto y verifica su cantidad. "
-                "Para excluirlo, selecciona (omitir) en esa línea."
+        # Mostrar y editar preview
+        if "preview_pedidos" in st.session_state and st.session_state["preview_pedidos"]:
+            st.divider()
+            st.markdown("### Vista previa - corrige los matches incorrectos")
+            st.caption(
+                "Si algún producto quedó mal asignado, cámbialo del dropdown. "
+                "Producto no encontrado: asígnalo, créalo o elige (omitir). "
+                "Los paréntesis son gramos si UNIDAD=kg, piezas si UNIDAD=pz o costales si UNIDAD=costal."
             )
-            with st.expander("Ver productos pendientes", expanded=True):
-                for sa in productos_sin_asignar:
-                    st.markdown(
-                        f"- **{sa['cliente']}**: `{sa['descripcion']}` ({sa['cantidad_txt']})"
+
+            catalogo_keys = sorted(st.session_state.precios_dict.keys())
+
+            for i, ped in enumerate(st.session_state["preview_pedidos"]):
+                no_match = sum(producto_pendiente_preview(p, st.session_state.precios_dict, st.session_state.costos_dict) for p in ped["productos"])
+                con_match = sum(not p.get("omitido") for p in ped["productos"]) - no_match
+
+                label = f"**{ped['cliente']}** — {con_match} productos OK"
+                if no_match > 0:
+                    label += f", ⚠️ {no_match} por revisar"
+                if ped["lleva_envio"]:
+                    label += " 🚚 envío"
+
+                with st.expander(label, expanded=(no_match > 0)):
+                    # Toggle de envío
+                    ped["lleva_envio"] = st.checkbox(
+                        "Lleva envío",
+                        value=ped["lleva_envio"],
+                        key=f"pegar_{rk}_{revision_preview}_prev_envio_{i}",
                     )
 
-        col_g1, col_g2 = st.columns(2)
-        with col_g1:
-            puede_generar = not productos_sin_asignar
-            if st.button(
-                "✅ Generar todos los tickets",
-                type="primary",
-                use_container_width=True,
-                disabled=not puede_generar,
-            ):
-                generados = 0
-                for ped in st.session_state["preview_pedidos"]:
-                    productos_finales = lineas_desde_preview(ped["productos"],
+                    for j, prod in enumerate(ped["productos"]):
+                        col1, col2, col3 = st.columns([3, 3, 1])
+                        with col1:
+                            etiqueta = str(prod["descripcion_original"])
+                            if tiene_indicador_empaque(prod["descripcion_original"]):
+                                etiqueta = "📦 " + etiqueta
+                            st.text(etiqueta)
+                        with col2:
+                            opciones = ["Producto no encontrado", "(omitir)", "➕ Crear nuevo producto"] + catalogo_keys
+                            nuevo_match = seleccionar_producto_preview(prod, opciones, f"pegar_{rk}_{revision_preview}_prev_match_{i}_{j}")
+                            prod["omitido"] = nuevo_match == "(omitir)"
+                            if nuevo_match in ("(omitir)", "Producto no encontrado"):
+                                prod["match"] = None
+                            elif nuevo_match == "➕ Crear nuevo producto":
+                                prod["match"] = "__nuevo__"
+                            else:
+                                prod["match"] = nuevo_match
+                        with col3:
+                            editar_cantidad_preview(prod, f"pegar_{rk}_{revision_preview}_prev_cant_{i}_{j}", st.session_state.precios_dict)
+                        if not prod.get("omitido"):
+                            if prod.get("aviso_unidad"):
+                                st.warning(prod["aviso_unidad"])
+                            if prod["match"] is None:
+                                st.error("Producto no encontrado en esta lista. Asígnalo o crea uno nuevo.")
+                            if not cantidad_valida_preview(prod, st.session_state.precios_dict):
+                                st.warning("Cantidad pendiente. Introduce gramos, piezas o costales según la unidad de la hoja.")
+                        if prod["match"] in st.session_state.precios_dict and prod["match"] in st.session_state.costos_dict:
+                            cant, unidad = cantidad_y_unidad_preview(prod, st.session_state.precios_dict)
+                            linea_base = calcular_linea_catalogo(prod["match"], cant,
+                                st.session_state.precios_dict, st.session_state.costos_dict, unidad)
+                            tarifa = st.session_state.precios_dict[prod["match"]]["precio_unitario"]
+                            divisor = 1000 if unidad == "g" else 1
+                            st.caption(f"{cant:g} {unidad} × ${tarifa:,.2f}/{st.session_state.precios_dict[prod['match']]['unidad_base']}" +
+                                       (" ÷ 1,000" if divisor == 1000 else "") +
+                                       f" = ${linea_base[3]:,.2f} de venta base")
+                        if prod["match"] == "__nuevo__":
+                            formulario_producto_preview(prod, f"pegar_{rk}_{revision_preview}_nuevo_{i}_{j}",
+                                f"pegar_{rk}_{revision_preview}_prev_match_{i}_{j}")
+
+                    ped["productos_calculados"] = lineas_desde_preview(ped["productos"],
                         st.session_state.precios_dict, st.session_state.costos_dict)
 
-                    if not productos_finales:
-                        continue
+                    # ---- Descuento (solo si tiene MIN_PRODUCTOS_DESCUENTO+ productos válidos) ----
+                    productos_validos = [
+                        p for p in ped["productos"]
+                        if p["match"]
+                        and p["match"] in st.session_state.precios_dict
+                        and p["match"] in st.session_state.costos_dict
+                        and cantidad_valida_preview(p, st.session_state.precios_dict)
+                    ]
 
-                    descuento_aplicar = float(ped.get("descuento", 0.0))
-                    totales = calcular_totales(productos_finales, ped["lleva_envio"], descuento_aplicar)
-                    pedido = {
-                        "cliente": ped["cliente"],
-                        "contacto": contacto_default,
-                        "telefono": CONTACTOS[contacto_default],
-                        "lleva_envio": ped["lleva_envio"],
-                        "descuento": descuento_aplicar,
-                        "productos": productos_finales,
-                        "fecha_custom": fecha_pedido.strftime("%Y-%m-%d %H:%M"),
-                        **totales,
-                    }
-                    preparar_remision(pedido)
-                    pedido["catalogo_origen"] = st.session_state["catalogo_activo"]
-                    st.session_state.pedidos.append(pedido)
-                    generados += 1
+                    if len(productos_validos) >= MIN_PRODUCTOS_DESCUENTO:
+                        # Calcular subtotales con productos válidos para saber el descuento máximo
+                        subtotal_costo_prev = sum(p[2] for p in ped["productos_calculados"])
+                        subtotal_venta_prev = sum(p[3] for p in ped["productos_calculados"])
+                        costo_envio_prev = calcular_totales(
+                            ped["productos_calculados"], ped["lleva_envio"])["costo_envio"]
+                        utilidad_prev = subtotal_venta_prev + costo_envio_prev - subtotal_costo_prev
+                        util_min = subtotal_costo_prev * UTILIDAD_MINIMA_PCT
+                        max_descuento = utilidad_prev - util_min
 
-                del st.session_state["preview_pedidos"]
-                # Forzar reset de los widgets del tab Pegar incrementando el contador.
-                # Esto cambia los keys de los widgets, así que se recrean vacíos.
-                if generados > 0:
-                    st.session_state.pegar_reset_count += 1
-                msg = f"✅ Se generaron {generados} tickets."
-                st.success(msg)
-                st.rerun()
-        with col_g2:
-            if st.button("🚫 Descartar vista previa", use_container_width=True):
-                del st.session_state["preview_pedidos"]
-                st.rerun()
+                        if max_descuento > 0:
+                            st.markdown(
+                                f"💰 Elegible a descuento ({len(productos_validos)} productos). "
+                                f"Máximo aplicable: **${max_descuento:,.2f}**"
+                            )
+                            clave_desc = f"pegar_{rk}_{revision_preview}_prev_desc_{i}"
+                            st.session_state[clave_desc] = min(float(max_descuento), max(0.0,
+                                float(st.session_state.get(clave_desc, ped.get("descuento", 0.0)))))
+                            ped["descuento"] = st.number_input(
+                                "Descuento a aplicar", min_value=0.0,
+                                max_value=float(max_descuento), step=5.0, key=clave_desc)
+
+                        else:
+                            ped["descuento"] = 0.0
+                    else:
+                        # No elegible: ni se muestra ni se aplica
+                        ped["descuento"] = 0.0
+
+                    resumen = calcular_totales(ped["productos_calculados"],
+                        ped["lleva_envio"], ped.get("descuento", 0.0))
+                    st.metric("Total del pedido", f"${resumen['nuevo_total']:,.2f}")
+                    if ped["lleva_envio"]:
+                        if any(unidad_visual_linea(p) in ("pz", "costal") and p[1] <= 0 for p in ped["productos_calculados"]):
+                            st.warning("Hay piezas/costales sin peso equivalente. No contarán para alcanzar 35 kg de envío gratis.")
+                        st.caption(f"Peso conocido del pedido: {resumen['peso_kg']:g} kg · " +
+                            ("Envío gratis por superar 35 kg" if resumen["envio_gratis"] else
+                             f"Envío: ${resumen['costo_envio']:,.2f}"))
+
+            st.divider()
+
+            # Detectar productos sin asignar ANTES de mostrar botón de generar
+            productos_sin_asignar = []
+            for ped in st.session_state["preview_pedidos"]:
+                for prod in ped["productos"]:
+                    if producto_pendiente_preview(prod, st.session_state.precios_dict,
+                                                   st.session_state.costos_dict):
+                        productos_sin_asignar.append({
+                            "cliente": ped["cliente"],
+                            "descripcion": prod["descripcion_original"],
+                            "cantidad_txt": preview_texto_cantidad(prod, st.session_state.precios_dict),
+                        })
+
+            if productos_sin_asignar:
+                st.error(
+                    f"⚠️ Hay {len(productos_sin_asignar)} productos pendientes de revisar. "
+                    "Asigna o crea cada producto y verifica su cantidad. "
+                    "Para excluirlo, selecciona (omitir) en esa línea."
+                )
+                with st.expander("Ver productos pendientes", expanded=True):
+                    for sa in productos_sin_asignar:
+                        st.markdown(
+                            f"- **{sa['cliente']}**: `{sa['descripcion']}` ({sa['cantidad_txt']})"
+                        )
+
+            col_g1, col_g2 = st.columns(2)
+            with col_g1:
+                puede_generar = not productos_sin_asignar
+                if st.button(
+                    "✅ Generar todos los tickets",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=not puede_generar,
+                ):
+                    generados = 0
+                    for ped in st.session_state["preview_pedidos"]:
+                        productos_finales = lineas_desde_preview(ped["productos"],
+                            st.session_state.precios_dict, st.session_state.costos_dict)
+
+                        if not productos_finales:
+                            continue
+
+                        descuento_aplicar = float(ped.get("descuento", 0.0))
+                        totales = calcular_totales(productos_finales, ped["lleva_envio"], descuento_aplicar)
+                        pedido = {
+                            "cliente": ped["cliente"],
+                            "contacto": contacto_default,
+                            "telefono": CONTACTOS[contacto_default],
+                            "lleva_envio": ped["lleva_envio"],
+                            "descuento": descuento_aplicar,
+                            "productos": productos_finales,
+                            "fecha_custom": fecha_pedido.strftime("%Y-%m-%d %H:%M"),
+                            **totales,
+                        }
+                        preparar_remision(pedido)
+                        pedido["catalogo_origen"] = st.session_state["catalogo_activo"]
+                        st.session_state.pedidos.append(pedido)
+                        generados += 1
+
+                    del st.session_state["preview_pedidos"]
+                    # Forzar reset de los widgets del tab Pegar incrementando el contador.
+                    # Esto cambia los keys de los widgets, así que se recrean vacíos.
+                    if generados > 0:
+                        st.session_state.pegar_reset_count += 1
+                    msg = f"✅ Se generaron {generados} tickets."
+                    st.success(msg)
+                    st.rerun()
+            with col_g2:
+                if st.button("🚫 Descartar vista previa", use_container_width=True):
+                    del st.session_state["preview_pedidos"]
+                    st.rerun()
 
 
 def actualizar_cargo_factura(rk, campo, prefijo, origen):
@@ -3696,83 +3697,86 @@ def actualizar_cargo_factura(rk, campo, prefijo, origen):
 
 
 with tab_factura:
-    # Sufijo dinámico para los keys de los widgets. Al incrementar el contador
-    # (después de generar tickets), los widgets se reinstancian vacíos.
-    if "factura_reset_count" not in st.session_state:
-        st.session_state.factura_reset_count = 0
-    rk = st.session_state.factura_reset_count
+    if not catalogo_disponible:
+        st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
+    else:
+        # Sufijo dinámico para los keys de los widgets. Al incrementar el contador
+        # (después de generar tickets), los widgets se reinstancian vacíos.
+        if "factura_reset_count" not in st.session_state:
+            st.session_state.factura_reset_count = 0
+        rk = st.session_state.factura_reset_count
 
-    st.subheader("Factura")
-    st.markdown("**Cómo se factura**")
-    st.caption("Costo ajustado = costo base ÷ (1 − impuestos/100). La diferencia se suma también a la venta. "
-               "El adicional a la venta y la comisión son montos separados por pedido: "
-               "se reparten en partes iguales entre los productos y aumentan la utilidad.")
-    incremento_default = st.number_input(
-        "1. Impuestos sobre el total (%)", min_value=0.0, max_value=99.99, value=0.0,
-        step=1.0, key=f"factura_{rk}_incremento_default",
-        help="Ejemplo: $8,400 ÷ (1 − 16%) = $10,000. Se aplica a todos los productos del pedido.")
-    envio_default = st.number_input(
-        "2. Envío a integrar en los precios ($)", min_value=0.0,
-        value=tarifa_envio_actual() if st.session_state["catalogo_activo"] == "MAYOREO" else 0.0, step=1.0,
-        key=f"factura_{rk}_envio_default", on_change=actualizar_cargo_factura,
-        args=(rk, "envio_integrado", "prev_envio", f"factura_{rk}_envio_default"))
-    comision_default = st.number_input(
-        "3. Comisión a integrar en los precios ($)", min_value=0.0, value=0.0, step=1.0,
-        key=f"factura_{rk}_comision_default", on_change=actualizar_cargo_factura,
-        args=(rk, "comision_integrada", "prev_comision", f"factura_{rk}_comision_default"))
-    st.caption("Envío y comisión pueden ser $0. Los montos se aplican a cada pedido y se reparten "
-               "en partes iguales entre sus productos, aumentando venta y utilidad. Puedes ajustarlos por cliente en la vista previa.")
-    st.caption(
-        "Pega solo la lista de productos. El nombre del cliente y el contacto los pones aquí arriba. "
-        "Si pegas varios clientes, sepáralos con línea en blanco y pon el nombre arriba de cada lista."
-    )
-
-    # Selector de fecha del pedido (para registrar pedidos pasados al histórico)
-    col_f1, col_f2 = st.columns([1, 2])
-    with col_f1:
-        opcion_fecha = st.radio(
-            "Fecha del pedido",
-            ["Hoy", "Fecha anterior"],
-            horizontal=True,
-            key=f"factura_{rk}_opcion_fecha_pedido",
+        st.subheader("Factura")
+        st.markdown("**Cómo se factura**")
+        st.caption("Costo ajustado = costo base ÷ (1 − impuestos/100). La diferencia se suma también a la venta. "
+                   "El adicional a la venta y la comisión son montos separados por pedido: "
+                   "se reparten en partes iguales entre los productos y aumentan la utilidad.")
+        incremento_default = st.number_input(
+            "1. Impuestos sobre el total (%)", min_value=0.0, max_value=99.99, value=0.0,
+            step=1.0, key=f"factura_{rk}_incremento_default",
+            help="Ejemplo: $8,400 ÷ (1 − 16%) = $10,000. Se aplica a todos los productos del pedido.")
+        envio_default = st.number_input(
+            "2. Envío a integrar en los precios ($)", min_value=0.0,
+            value=tarifa_envio_actual() if st.session_state["catalogo_activo"] == "MAYOREO" else 0.0, step=1.0,
+            key=f"factura_{rk}_envio_default", on_change=actualizar_cargo_factura,
+            args=(rk, "envio_integrado", "prev_envio", f"factura_{rk}_envio_default"))
+        comision_default = st.number_input(
+            "3. Comisión a integrar en los precios ($)", min_value=0.0, value=0.0, step=1.0,
+            key=f"factura_{rk}_comision_default", on_change=actualizar_cargo_factura,
+            args=(rk, "comision_integrada", "prev_comision", f"factura_{rk}_comision_default"))
+        st.caption("Envío y comisión pueden ser $0. Los montos se aplican a cada pedido y se reparten "
+                   "en partes iguales entre sus productos, aumentando venta y utilidad. Puedes ajustarlos por cliente en la vista previa.")
+        st.caption(
+            "Pega solo la lista de productos. El nombre del cliente y el contacto los pones aquí arriba. "
+            "Si pegas varios clientes, sepáralos con línea en blanco y pon el nombre arriba de cada lista."
         )
-    with col_f2:
-        hoy_mx = datetime.now(pytz.timezone(ZONA_HORARIA)).date()
-        if opcion_fecha == "Fecha anterior":
-            fecha_pedido = st.date_input(
-                "Selecciona la fecha",
-                value=hoy_mx,
-                max_value=hoy_mx,
-                key=f"factura_{rk}_fecha_pedido_custom",
+
+        # Selector de fecha del pedido (para registrar pedidos pasados al histórico)
+        col_f1, col_f2 = st.columns([1, 2])
+        with col_f1:
+            opcion_fecha = st.radio(
+                "Fecha del pedido",
+                ["Hoy", "Fecha anterior"],
+                horizontal=True,
+                key=f"factura_{rk}_opcion_fecha_pedido",
             )
-            st.caption("⚠️ Los tickets se guardarán con esta fecha en el histórico.")
-        else:
-            fecha_pedido = hoy_mx
-            st.caption(f"📅 Usando fecha actual: {hoy_mx.strftime('%d/%m/%Y')}")
+        with col_f2:
+            hoy_mx = datetime.now(pytz.timezone(ZONA_HORARIA)).date()
+            if opcion_fecha == "Fecha anterior":
+                fecha_pedido = st.date_input(
+                    "Selecciona la fecha",
+                    value=hoy_mx,
+                    max_value=hoy_mx,
+                    key=f"factura_{rk}_fecha_pedido_custom",
+                )
+                st.caption("⚠️ Los tickets se guardarán con esta fecha en el histórico.")
+            else:
+                fecha_pedido = hoy_mx
+                st.caption(f"📅 Usando fecha actual: {hoy_mx.strftime('%d/%m/%Y')}")
 
-    # Campos rápidos arriba
-    col_n, col_c, col_e = st.columns([2, 1, 1])
-    with col_n:
-        nombre_rapido = st.text_input(
-            "Nombre del cliente (si pegas un solo pedido)",
-            key=f"factura_{rk}_rapido_cliente_{rk}",
-            placeholder="ej: Abue Lucero",
-        )
-    with col_c:
-        contacto_default = st.selectbox(
-            "Contacto",
-            list(CONTACTOS.keys()),
-            key=f"factura_{rk}_pegar_contacto",
-        )
-    with col_e:
-        envio_rapido = False
+        # Campos rápidos arriba
+        col_n, col_c, col_e = st.columns([2, 1, 1])
+        with col_n:
+            nombre_rapido = st.text_input(
+                "Nombre del cliente (si pegas un solo pedido)",
+                key=f"factura_{rk}_rapido_cliente_{rk}",
+                placeholder="ej: Abue Lucero",
+            )
+        with col_c:
+            contacto_default = st.selectbox(
+                "Contacto",
+                list(CONTACTOS.keys()),
+                key=f"factura_{rk}_pegar_contacto",
+            )
+        with col_e:
+            envio_rapido = False
 
-    ejemplo_simple = """-[x] 1 de papa (500)
+        ejemplo_simple = """-[x] 1 de papa (500)
 -[x] 5 pz de lechuga (5)
 -[x] 2 de jitomate (2000)
 -[x] bolsa de apio (1)"""
 
-    ejemplo_multi = """Abue Lucero
+        ejemplo_multi = """Abue Lucero
 * 1k dominico (1130)
 * 4 zanahorias (529)
 
@@ -3780,295 +3784,295 @@ Laura Canales
 * 2 Kg Limón (2029)
 * 1 Kg Jitomate (1025)"""
 
-    with st.expander("Ver formatos aceptados"):
-        st.markdown("**Un solo pedido (escribe el nombre arriba):**")
-        st.code(ejemplo_simple, language="text")
-        st.markdown("**Varios pedidos (nombres dentro del texto):**")
-        st.code(ejemplo_multi, language="text")
+        with st.expander("Ver formatos aceptados"):
+            st.markdown("**Un solo pedido (escribe el nombre arriba):**")
+            st.code(ejemplo_simple, language="text")
+            st.markdown("**Varios pedidos (nombres dentro del texto):**")
+            st.code(ejemplo_multi, language="text")
 
-    texto_pegado = st.text_area(
-        "Pega aquí",
-        height=300,
-        placeholder=ejemplo_simple,
-        key=f"factura_{rk}_texto_pegado_{rk}",
-    )
-
-    clientes_con_envio = ""
-
-    # Auto-procesar en cuanto haya texto suficiente
-    procesar = st.button("🔍 Procesar pedido(s)", type="primary", key=f"factura_{rk}_procesar")
-
-    if procesar:
-        if not texto_pegado.strip():
-            st.warning("Pega al menos un pedido.")
-        else:
-            texto = texto_pegado.strip()
-            envios_set = {
-                e.strip().lower() for e in clientes_con_envio.split(",") if e.strip()
-            }
-            catalogo_keys = list(st.session_state.precios_dict.keys())
-            preview = []
-
-            # Detectar formato: ¿empieza con viñeta? -> es un solo cliente y el nombre está arriba
-            primera_linea = texto.split("\n", 1)[0].strip()
-            es_pedido_unico = bool(nombre_rapido.strip()) or bool(re.match(r"^(?:(?:[\*\-\u2022]|\d+[\.\)])\s*(?:\[\s*[xX]?\s*\]\s*)?|\[\s*[xX]?\s*\]\s*)", primera_linea))
-
-            if es_pedido_unico:
-                # Modo simple: un solo cliente, nombre del campo de arriba
-                cliente_final = nombre_rapido.strip() or "Cliente"
-                # Inyectar el nombre al inicio para que el parser funcione igual
-                bloque = f"{cliente_final}\n{texto}"
-                cliente, productos_raw = parsear_bloque_pedido(bloque)
-                if cliente and productos_raw:
-                    productos_match = []
-                    for desc, gramos, origen_cantidad in productos_raw:
-                        productos_match.append(construir_producto_preview(
-                            desc, gramos, catalogo_keys, st.session_state.precios_dict,
-                            origen_cantidad=origen_cantidad))
-                    preview.append({
-                        "cliente": cliente,
-                        "lleva_envio": envio_rapido,
-                        "productos": productos_match,
-                    })
-            else:
-                # Modo multi: separar por línea en blanco, primera línea de cada bloque es el nombre
-                bloques = [b for b in re.split(r"\n\s*\n", texto) if b.strip()]
-                for bloque in bloques:
-                    cliente, productos_raw = parsear_bloque_pedido(bloque)
-                    if not cliente or not productos_raw:
-                        continue
-                    lleva_envio = any(e in cliente.lower() for e in envios_set)
-                    productos_match = []
-                    for desc, gramos, origen_cantidad in productos_raw:
-                        productos_match.append(construir_producto_preview(
-                            desc, gramos, catalogo_keys, st.session_state.precios_dict,
-                            origen_cantidad=origen_cantidad))
-                    preview.append({
-                        "cliente": cliente,
-                        "lleva_envio": lleva_envio,
-                        "productos": productos_match,
-                    })
-
-            if not preview:
-                st.error("No se pudieron detectar productos. Escribe (cantidad) según la UNIDAD registrada en Google Sheets.")
-            else:
-                for ped in preview:
-                    ped["envio_integrado"] = envio_default
-                    ped["comision_integrada"] = comision_default
-                    for prod in ped["productos"]:
-                        prod["incremento_pct"] = incremento_default
-                # Limpiar editores anteriores al procesar un texto nuevo.
-                for widget_key in list(st.session_state):
-                    if widget_key.startswith(f"factura_{rk}_prev_") or widget_key.startswith(f"factura_{rk}_new_"):
-                        del st.session_state[widget_key]
-                # Cada nueva captura empieza con sus propios valores, sin omisiones anteriores.
-                for clave_preview in list(st.session_state):
-                    if str(clave_preview).startswith(f"factura_{rk}_prev_"):
-                        del st.session_state[clave_preview]
-                st.session_state["factura_preview_pedidos"] = preview
-                # Si TODO matcheó perfecto, mostrar mensaje verde
-                total_prods = sum(len(p["productos"]) for p in preview)
-                no_match = sum(
-                    1 for p in preview for prod in p["productos"]
-                    if producto_pendiente_preview(prod, st.session_state.precios_dict, st.session_state.costos_dict)
-                )
-                if no_match == 0:
-                    st.success(
-                        f"✅ {total_prods} productos detectados, todos con producto y cantidad. "
-                        "Revisa abajo y dale 'Generar' si todo está bien."
-                    )
-                else:
-                    st.warning(
-                        f"⚠️ {total_prods - no_match}/{total_prods} productos completos. "
-                        f"Faltan {no_match} por revisar (corrige abajo)."
-                    )
-
-    # Mostrar y editar preview
-    if "factura_preview_pedidos" in st.session_state and st.session_state["factura_preview_pedidos"]:
-        st.divider()
-        st.markdown("### Vista previa - corrige los matches incorrectos")
-        st.caption(
-            "Si algún producto quedó mal asignado, cámbialo del dropdown. "
-            "Producto no encontrado: asígnalo, créalo o elige (omitir). "
-            "Los paréntesis son gramos si UNIDAD=kg, piezas si UNIDAD=pz o costales si UNIDAD=costal."
+        texto_pegado = st.text_area(
+            "Pega aquí",
+            height=300,
+            placeholder=ejemplo_simple,
+            key=f"factura_{rk}_texto_pegado_{rk}",
         )
 
-        catalogo_keys = sorted(st.session_state.precios_dict.keys())
+        clientes_con_envio = ""
 
-        for i, ped in enumerate(st.session_state["factura_preview_pedidos"]):
-            no_match = sum(producto_pendiente_preview(p, st.session_state.precios_dict, st.session_state.costos_dict) for p in ped["productos"])
-            con_match = sum(not p.get("omitido") for p in ped["productos"]) - no_match
+        # Auto-procesar en cuanto haya texto suficiente
+        procesar = st.button("🔍 Procesar pedido(s)", type="primary", key=f"factura_{rk}_procesar")
 
-            label = f"**{ped['cliente']}** — {con_match} productos OK"
-            if no_match > 0:
-                label += f", ⚠️ {no_match} por revisar"
-            if ped["lleva_envio"]:
-                label += " 🚚 envío"
+        if procesar:
+            if not texto_pegado.strip():
+                st.warning("Pega al menos un pedido.")
+            else:
+                texto = texto_pegado.strip()
+                envios_set = {
+                    e.strip().lower() for e in clientes_con_envio.split(",") if e.strip()
+                }
+                catalogo_keys = list(st.session_state.precios_dict.keys())
+                preview = []
 
-            with st.expander(label, expanded=True):
-                ce, cc = st.columns(2)
-                with ce:
-                    ped["envio_integrado"] = st.number_input(
-                        "Envío de este pedido ($)", min_value=0.0, value=float(ped.get("envio_integrado", envio_default)), step=1.0,
-                        key=f"factura_{rk}_prev_envio_{i}")
-                with cc:
-                    ped["comision_integrada"] = st.number_input(
-                        "Comisión de este pedido ($)", min_value=0.0, value=float(ped.get("comision_integrada", comision_default)), step=1.0,
-                        key=f"factura_{rk}_prev_comision_{i}")
-                st.caption("Ambos importes pueden ser $0. Se reparten en partes iguales entre las líneas de producto, sin aumentar el costo.")
+                # Detectar formato: ¿empieza con viñeta? -> es un solo cliente y el nombre está arriba
+                primera_linea = texto.split("\n", 1)[0].strip()
+                es_pedido_unico = bool(nombre_rapido.strip()) or bool(re.match(r"^(?:(?:[\*\-\u2022]|\d+[\.\)])\s*(?:\[\s*[xX]?\s*\]\s*)?|\[\s*[xX]?\s*\]\s*)", primera_linea))
 
-                for j, prod in enumerate(ped["productos"]):
-                    col1, col2, col3 = st.columns([3, 3, 1])
-                    with col1:
-                        etiqueta = str(prod["descripcion_original"])
-                        if tiene_indicador_empaque(prod["descripcion_original"]):
-                            etiqueta = "📦 " + etiqueta
-                        st.text(etiqueta)
-                    with col2:
-                        opciones = ["Producto no encontrado", "(omitir)", "➕ Crear nuevo producto"] + catalogo_keys
-                        nuevo_match = seleccionar_producto_preview(prod, opciones, f"factura_{rk}_prev_match_{i}_{j}")
-                        prod["omitido"] = nuevo_match == "(omitir)"
-                        if nuevo_match in ("(omitir)", "Producto no encontrado"):
-                            prod["match"] = None
-                        elif nuevo_match == "➕ Crear nuevo producto":
-                            prod["match"] = "__nuevo__"
-                        else:
-                            prod["match"] = nuevo_match
-                    with col3:
-                        editar_cantidad_preview(prod, f"factura_{rk}_prev_cant_{i}_{j}", st.session_state.precios_dict)
-                    if not prod.get("omitido"):
-                        if prod.get("aviso_unidad"):
-                            st.warning(prod["aviso_unidad"])
-                        if prod["match"] is None:
-                            st.error("Producto no encontrado en esta lista. Asígnalo o crea uno nuevo.")
-                        if not cantidad_valida_preview(prod, st.session_state.precios_dict):
-                            st.warning("Cantidad pendiente. Introduce gramos, piezas o costales según la unidad de la hoja.")
-                    if prod["match"] in st.session_state.precios_dict and prod["match"] in st.session_state.costos_dict:
-                        cant, unidad = cantidad_y_unidad_preview(prod, st.session_state.precios_dict)
-                        linea_base = calcular_linea_catalogo(prod["match"], cant,
-                            st.session_state.precios_dict, st.session_state.costos_dict, unidad)
-                        tarifa = st.session_state.precios_dict[prod["match"]]["precio_unitario"]
-                        divisor = 1000 if unidad == "g" else 1
-                        st.caption(f"{cant:g} {unidad} × ${tarifa:,.2f}/{st.session_state.precios_dict[prod['match']]['unidad_base']}" +
-                                   (" ÷ 1,000" if divisor == 1000 else "") +
-                                   f" = ${linea_base[3]:,.2f} de venta base")
-                    if prod["match"] == "__nuevo__":
-                        formulario_producto_preview(prod, f"factura_{rk}_nuevo_{i}_{j}",
-                            f"factura_{rk}_prev_match_{i}_{j}")
-
-                lineas_factura = []
-                for prod in ped["productos"]:
-                    nombre = prod["match"]
-                    if nombre in st.session_state.precios_dict and cantidad_valida_preview(prod, st.session_state.precios_dict):
-                        if nombre not in st.session_state.costos_dict:
-                            st.error(f"Falta el costo de {nombre}. Carga o corrige el catálogo.")
-                            continue
-                        cant, unidad = cantidad_y_unidad_preview(prod, st.session_state.precios_dict)
-                        lineas_factura.append({
-                            "nombre": nombre.title(), "gramos": peso_equivalente_preview(prod, st.session_state.precios_dict),
-                            "cantidad": cant, "unidad": unidad,
-                            "gramos_por_unidad": st.session_state.precios_dict[nombre]["gramos_por_unidad"],
-                            "costo_kg": st.session_state.costos_dict[nombre]["costo_unitario"],
-                            "precio_kg": st.session_state.precios_dict[nombre]["precio_unitario"],
-                            "incremento_pct": prod["incremento_pct"],
+                if es_pedido_unico:
+                    # Modo simple: un solo cliente, nombre del campo de arriba
+                    cliente_final = nombre_rapido.strip() or "Cliente"
+                    # Inyectar el nombre al inicio para que el parser funcione igual
+                    bloque = f"{cliente_final}\n{texto}"
+                    cliente, productos_raw = parsear_bloque_pedido(bloque)
+                    if cliente and productos_raw:
+                        productos_match = []
+                        for desc, gramos, origen_cantidad in productos_raw:
+                            productos_match.append(construir_producto_preview(
+                                desc, gramos, catalogo_keys, st.session_state.precios_dict,
+                                origen_cantidad=origen_cantidad))
+                        preview.append({
+                            "cliente": cliente,
+                            "lleva_envio": envio_rapido,
+                            "productos": productos_match,
                         })
-                ped["lineas_factura"] = lineas_factura
-                ped["productos_calculados"] = []
-                ped["error_calculo"] = False
-                try:
-                    ped["productos_calculados"] = calcular_productos_factura(
-                        lineas_factura, ped["envio_integrado"], ped["comision_integrada"])
-                    if ped["productos_calculados"]:
-                        mostrar_resumen_factura(ped["productos_calculados"])
-                        envio_cobrado, envio_gratis, peso_kg = resolver_envio(
-                            ((p["cantidad"] if p["unidad"] == "g" else p["cantidad"] *
-                              (1000 if p["unidad"] == "kg" else p["gramos_por_unidad"]))
-                             for p in lineas_factura), True,
-                            st.session_state["catalogo_activo"], ped["envio_integrado"])
-                        st.caption(f"Peso: {peso_kg:g} kg · " +
-                            ("Envío gratis por superar 35 kg" if envio_gratis else
-                             f"Envío integrado: ${envio_cobrado:,.2f}"))
-                except ValueError as error:
-                    ped["error_calculo"] = True
-                    st.error(str(error))
+                else:
+                    # Modo multi: separar por línea en blanco, primera línea de cada bloque es el nombre
+                    bloques = [b for b in re.split(r"\n\s*\n", texto) if b.strip()]
+                    for bloque in bloques:
+                        cliente, productos_raw = parsear_bloque_pedido(bloque)
+                        if not cliente or not productos_raw:
+                            continue
+                        lleva_envio = any(e in cliente.lower() for e in envios_set)
+                        productos_match = []
+                        for desc, gramos, origen_cantidad in productos_raw:
+                            productos_match.append(construir_producto_preview(
+                                desc, gramos, catalogo_keys, st.session_state.precios_dict,
+                                origen_cantidad=origen_cantidad))
+                        preview.append({
+                            "cliente": cliente,
+                            "lleva_envio": lleva_envio,
+                            "productos": productos_match,
+                        })
 
-        st.divider()
-
-        # Detectar productos sin asignar ANTES de mostrar botón de generar
-        productos_sin_asignar = []
-        for ped in st.session_state["factura_preview_pedidos"]:
-            for prod in ped["productos"]:
-                if producto_pendiente_preview(prod, st.session_state.precios_dict,
-                                               st.session_state.costos_dict):
-                    productos_sin_asignar.append({
-                        "cliente": ped["cliente"],
-                        "descripcion": prod["descripcion_original"],
-                        "cantidad_txt": preview_texto_cantidad(prod, st.session_state.precios_dict),
-                    })
-
-        if productos_sin_asignar:
-            st.error(
-                f"⚠️ Hay {len(productos_sin_asignar)} productos pendientes de revisar. "
-                "Asigna o crea cada producto y verifica su cantidad. "
-                "Para excluirlo, selecciona (omitir) en esa línea."
-            )
-            with st.expander("Ver productos pendientes", expanded=True):
-                for sa in productos_sin_asignar:
-                    st.markdown(
-                        f"- **{sa['cliente']}**: `{sa['descripcion']}` ({sa['cantidad_txt']})"
+                if not preview:
+                    st.error("No se pudieron detectar productos. Escribe (cantidad) según la UNIDAD registrada en Google Sheets.")
+                else:
+                    for ped in preview:
+                        ped["envio_integrado"] = envio_default
+                        ped["comision_integrada"] = comision_default
+                        for prod in ped["productos"]:
+                            prod["incremento_pct"] = incremento_default
+                    # Limpiar editores anteriores al procesar un texto nuevo.
+                    for widget_key in list(st.session_state):
+                        if widget_key.startswith(f"factura_{rk}_prev_") or widget_key.startswith(f"factura_{rk}_new_"):
+                            del st.session_state[widget_key]
+                    # Cada nueva captura empieza con sus propios valores, sin omisiones anteriores.
+                    for clave_preview in list(st.session_state):
+                        if str(clave_preview).startswith(f"factura_{rk}_prev_"):
+                            del st.session_state[clave_preview]
+                    st.session_state["factura_preview_pedidos"] = preview
+                    # Si TODO matcheó perfecto, mostrar mensaje verde
+                    total_prods = sum(len(p["productos"]) for p in preview)
+                    no_match = sum(
+                        1 for p in preview for prod in p["productos"]
+                        if producto_pendiente_preview(prod, st.session_state.precios_dict, st.session_state.costos_dict)
                     )
+                    if no_match == 0:
+                        st.success(
+                            f"✅ {total_prods} productos detectados, todos con producto y cantidad. "
+                            "Revisa abajo y dale 'Generar' si todo está bien."
+                        )
+                    else:
+                        st.warning(
+                            f"⚠️ {total_prods - no_match}/{total_prods} productos completos. "
+                            f"Faltan {no_match} por revisar (corrige abajo)."
+                        )
 
-        col_g1, col_g2 = st.columns(2)
-        with col_g1:
-            puede_generar = (not productos_sin_asignar) and not any(
-                p.get("error_calculo") for p in st.session_state["factura_preview_pedidos"])
-            puede_generar = puede_generar and any(
-                p.get("productos_calculados") for p in st.session_state["factura_preview_pedidos"])
-            if st.button(
-                "✅ Generar todos los tickets",
-                type="primary",
-                use_container_width=True,
-                disabled=not puede_generar,
-                key=f"factura_{rk}_generar",
-            ):
-                generados = 0
-                for ped in st.session_state["factura_preview_pedidos"]:
-                    productos_finales = ped["productos_calculados"]
-                    if not productos_finales:
-                        continue
-                    descuento_aplicar = 0.0
-                    totales = calcular_totales(productos_finales, False)
-                    pedido = {
-                        "tipo": "factura",
-                        "lineas_factura": ped["lineas_factura"],
-                        "envio_integrado": ped["envio_integrado"],
-                        "comision_integrada": ped["comision_integrada"],
-                        "cliente": ped["cliente"],
-                        "contacto": contacto_default,
-                        "telefono": CONTACTOS[contacto_default],
-                        "lleva_envio": ped["lleva_envio"],
-                        "descuento": descuento_aplicar,
-                        "productos": productos_finales,
-                        "fecha_custom": fecha_pedido.strftime("%Y-%m-%d %H:%M"),
-                        **totales,
-                    }
-                    preparar_remision(pedido)
-                    pedido["catalogo_origen"] = st.session_state["catalogo_activo"]
-                    st.session_state.pedidos.append(pedido)
-                    generados += 1
+        # Mostrar y editar preview
+        if "factura_preview_pedidos" in st.session_state and st.session_state["factura_preview_pedidos"]:
+            st.divider()
+            st.markdown("### Vista previa - corrige los matches incorrectos")
+            st.caption(
+                "Si algún producto quedó mal asignado, cámbialo del dropdown. "
+                "Producto no encontrado: asígnalo, créalo o elige (omitir). "
+                "Los paréntesis son gramos si UNIDAD=kg, piezas si UNIDAD=pz o costales si UNIDAD=costal."
+            )
 
-                del st.session_state["factura_preview_pedidos"]
-                # Forzar reset de los widgets del tab Pegar incrementando el contador.
-                # Esto cambia los keys de los widgets, así que se recrean vacíos.
-                if generados > 0:
-                    st.session_state.factura_reset_count += 1
-                msg = f"✅ Se generaron {generados} tickets."
-                st.success(msg)
-                st.rerun()
-        with col_g2:
-            if st.button("🚫 Descartar vista previa", use_container_width=True, key=f"factura_{rk}_descartar"):
-                del st.session_state["factura_preview_pedidos"]
-                st.rerun()
+            catalogo_keys = sorted(st.session_state.precios_dict.keys())
+
+            for i, ped in enumerate(st.session_state["factura_preview_pedidos"]):
+                no_match = sum(producto_pendiente_preview(p, st.session_state.precios_dict, st.session_state.costos_dict) for p in ped["productos"])
+                con_match = sum(not p.get("omitido") for p in ped["productos"]) - no_match
+
+                label = f"**{ped['cliente']}** — {con_match} productos OK"
+                if no_match > 0:
+                    label += f", ⚠️ {no_match} por revisar"
+                if ped["lleva_envio"]:
+                    label += " 🚚 envío"
+
+                with st.expander(label, expanded=True):
+                    ce, cc = st.columns(2)
+                    with ce:
+                        ped["envio_integrado"] = st.number_input(
+                            "Envío de este pedido ($)", min_value=0.0, value=float(ped.get("envio_integrado", envio_default)), step=1.0,
+                            key=f"factura_{rk}_prev_envio_{i}")
+                    with cc:
+                        ped["comision_integrada"] = st.number_input(
+                            "Comisión de este pedido ($)", min_value=0.0, value=float(ped.get("comision_integrada", comision_default)), step=1.0,
+                            key=f"factura_{rk}_prev_comision_{i}")
+                    st.caption("Ambos importes pueden ser $0. Se reparten en partes iguales entre las líneas de producto, sin aumentar el costo.")
+
+                    for j, prod in enumerate(ped["productos"]):
+                        col1, col2, col3 = st.columns([3, 3, 1])
+                        with col1:
+                            etiqueta = str(prod["descripcion_original"])
+                            if tiene_indicador_empaque(prod["descripcion_original"]):
+                                etiqueta = "📦 " + etiqueta
+                            st.text(etiqueta)
+                        with col2:
+                            opciones = ["Producto no encontrado", "(omitir)", "➕ Crear nuevo producto"] + catalogo_keys
+                            nuevo_match = seleccionar_producto_preview(prod, opciones, f"factura_{rk}_prev_match_{i}_{j}")
+                            prod["omitido"] = nuevo_match == "(omitir)"
+                            if nuevo_match in ("(omitir)", "Producto no encontrado"):
+                                prod["match"] = None
+                            elif nuevo_match == "➕ Crear nuevo producto":
+                                prod["match"] = "__nuevo__"
+                            else:
+                                prod["match"] = nuevo_match
+                        with col3:
+                            editar_cantidad_preview(prod, f"factura_{rk}_prev_cant_{i}_{j}", st.session_state.precios_dict)
+                        if not prod.get("omitido"):
+                            if prod.get("aviso_unidad"):
+                                st.warning(prod["aviso_unidad"])
+                            if prod["match"] is None:
+                                st.error("Producto no encontrado en esta lista. Asígnalo o crea uno nuevo.")
+                            if not cantidad_valida_preview(prod, st.session_state.precios_dict):
+                                st.warning("Cantidad pendiente. Introduce gramos, piezas o costales según la unidad de la hoja.")
+                        if prod["match"] in st.session_state.precios_dict and prod["match"] in st.session_state.costos_dict:
+                            cant, unidad = cantidad_y_unidad_preview(prod, st.session_state.precios_dict)
+                            linea_base = calcular_linea_catalogo(prod["match"], cant,
+                                st.session_state.precios_dict, st.session_state.costos_dict, unidad)
+                            tarifa = st.session_state.precios_dict[prod["match"]]["precio_unitario"]
+                            divisor = 1000 if unidad == "g" else 1
+                            st.caption(f"{cant:g} {unidad} × ${tarifa:,.2f}/{st.session_state.precios_dict[prod['match']]['unidad_base']}" +
+                                       (" ÷ 1,000" if divisor == 1000 else "") +
+                                       f" = ${linea_base[3]:,.2f} de venta base")
+                        if prod["match"] == "__nuevo__":
+                            formulario_producto_preview(prod, f"factura_{rk}_nuevo_{i}_{j}",
+                                f"factura_{rk}_prev_match_{i}_{j}")
+
+                    lineas_factura = []
+                    for prod in ped["productos"]:
+                        nombre = prod["match"]
+                        if nombre in st.session_state.precios_dict and cantidad_valida_preview(prod, st.session_state.precios_dict):
+                            if nombre not in st.session_state.costos_dict:
+                                st.error(f"Falta el costo de {nombre}. Carga o corrige el catálogo.")
+                                continue
+                            cant, unidad = cantidad_y_unidad_preview(prod, st.session_state.precios_dict)
+                            lineas_factura.append({
+                                "nombre": nombre.title(), "gramos": peso_equivalente_preview(prod, st.session_state.precios_dict),
+                                "cantidad": cant, "unidad": unidad,
+                                "gramos_por_unidad": st.session_state.precios_dict[nombre]["gramos_por_unidad"],
+                                "costo_kg": st.session_state.costos_dict[nombre]["costo_unitario"],
+                                "precio_kg": st.session_state.precios_dict[nombre]["precio_unitario"],
+                                "incremento_pct": prod["incremento_pct"],
+                            })
+                    ped["lineas_factura"] = lineas_factura
+                    ped["productos_calculados"] = []
+                    ped["error_calculo"] = False
+                    try:
+                        ped["productos_calculados"] = calcular_productos_factura(
+                            lineas_factura, ped["envio_integrado"], ped["comision_integrada"])
+                        if ped["productos_calculados"]:
+                            mostrar_resumen_factura(ped["productos_calculados"])
+                            envio_cobrado, envio_gratis, peso_kg = resolver_envio(
+                                ((p["cantidad"] if p["unidad"] == "g" else p["cantidad"] *
+                                  (1000 if p["unidad"] == "kg" else p["gramos_por_unidad"]))
+                                 for p in lineas_factura), True,
+                                st.session_state["catalogo_activo"], ped["envio_integrado"])
+                            st.caption(f"Peso: {peso_kg:g} kg · " +
+                                ("Envío gratis por superar 35 kg" if envio_gratis else
+                                 f"Envío integrado: ${envio_cobrado:,.2f}"))
+                    except ValueError as error:
+                        ped["error_calculo"] = True
+                        st.error(str(error))
+
+            st.divider()
+
+            # Detectar productos sin asignar ANTES de mostrar botón de generar
+            productos_sin_asignar = []
+            for ped in st.session_state["factura_preview_pedidos"]:
+                for prod in ped["productos"]:
+                    if producto_pendiente_preview(prod, st.session_state.precios_dict,
+                                                   st.session_state.costos_dict):
+                        productos_sin_asignar.append({
+                            "cliente": ped["cliente"],
+                            "descripcion": prod["descripcion_original"],
+                            "cantidad_txt": preview_texto_cantidad(prod, st.session_state.precios_dict),
+                        })
+
+            if productos_sin_asignar:
+                st.error(
+                    f"⚠️ Hay {len(productos_sin_asignar)} productos pendientes de revisar. "
+                    "Asigna o crea cada producto y verifica su cantidad. "
+                    "Para excluirlo, selecciona (omitir) en esa línea."
+                )
+                with st.expander("Ver productos pendientes", expanded=True):
+                    for sa in productos_sin_asignar:
+                        st.markdown(
+                            f"- **{sa['cliente']}**: `{sa['descripcion']}` ({sa['cantidad_txt']})"
+                        )
+
+            col_g1, col_g2 = st.columns(2)
+            with col_g1:
+                puede_generar = (not productos_sin_asignar) and not any(
+                    p.get("error_calculo") for p in st.session_state["factura_preview_pedidos"])
+                puede_generar = puede_generar and any(
+                    p.get("productos_calculados") for p in st.session_state["factura_preview_pedidos"])
+                if st.button(
+                    "✅ Generar todos los tickets",
+                    type="primary",
+                    use_container_width=True,
+                    disabled=not puede_generar,
+                    key=f"factura_{rk}_generar",
+                ):
+                    generados = 0
+                    for ped in st.session_state["factura_preview_pedidos"]:
+                        productos_finales = ped["productos_calculados"]
+                        if not productos_finales:
+                            continue
+                        descuento_aplicar = 0.0
+                        totales = calcular_totales(productos_finales, False)
+                        pedido = {
+                            "tipo": "factura",
+                            "lineas_factura": ped["lineas_factura"],
+                            "envio_integrado": ped["envio_integrado"],
+                            "comision_integrada": ped["comision_integrada"],
+                            "cliente": ped["cliente"],
+                            "contacto": contacto_default,
+                            "telefono": CONTACTOS[contacto_default],
+                            "lleva_envio": ped["lleva_envio"],
+                            "descuento": descuento_aplicar,
+                            "productos": productos_finales,
+                            "fecha_custom": fecha_pedido.strftime("%Y-%m-%d %H:%M"),
+                            **totales,
+                        }
+                        preparar_remision(pedido)
+                        pedido["catalogo_origen"] = st.session_state["catalogo_activo"]
+                        st.session_state.pedidos.append(pedido)
+                        generados += 1
+
+                    del st.session_state["factura_preview_pedidos"]
+                    # Forzar reset de los widgets del tab Pegar incrementando el contador.
+                    # Esto cambia los keys de los widgets, así que se recrean vacíos.
+                    if generados > 0:
+                        st.session_state.factura_reset_count += 1
+                    msg = f"✅ Se generaron {generados} tickets."
+                    st.success(msg)
+                    st.rerun()
+            with col_g2:
+                if st.button("🚫 Descartar vista previa", use_container_width=True, key=f"factura_{rk}_descartar"):
+                    del st.session_state["factura_preview_pedidos"]
+                    st.rerun()
 
 
 
@@ -4076,519 +4080,525 @@ Laura Canales
 # Tab 3: Modificar
 # ============================
 with tab_modificar:
-    if not st.session_state.pedidos:
-        st.info("Aún no hay tickets para modificar.")
+    if not catalogo_disponible:
+        st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
     else:
-        st.subheader("Modificar ticket existente")
+        if not st.session_state.pedidos:
+            st.info("Aún no hay tickets para modificar.")
+        else:
+            st.subheader("Modificar ticket existente")
 
-        for ticket in st.session_state.pedidos:
-            ticket.setdefault("_ui_id", uuid4().hex)
-        indices_tickets = {ticket["_ui_id"]: i for i, ticket in enumerate(st.session_state.pedidos)}
-        etiquetas_tickets = {
-            ticket["_ui_id"]: (
-                f"{i+1}. {ticket['cliente']} ({ticket['contacto']}) - ${ticket['nuevo_total']:,.2f}"
-            ) for i, ticket in enumerate(st.session_state.pedidos)
-        }
-        ticket_seleccionado = st.selectbox(
-            "Selecciona el ticket",
-            list(indices_tickets),
-            key="modificar_ticket_seleccionado",
-            format_func=etiquetas_tickets.get,
-        )
-
-        idx_sel = indices_tickets[ticket_seleccionado]
-        pedido = st.session_state.pedidos[idx_sel]
-        if pedido.get("catalogo_origen", "MENUDEO") != st.session_state["catalogo_activo"]:
-            st.error("Este ticket pertenece a otra lista. Selecciona su modalidad para modificarlo.")
-            st.stop()
-        edit_key = f"{pedido['_ui_id']}_{pedido.get('_ui_revision', 0)}"
-
-        col_vista, col_edit = st.columns([1, 1])
-
-        with col_vista:
-            st.markdown("**Vista actual**")
-            png_bytes = generar_ticket_png(pedido)
-            st.image(png_bytes, width=380)
-
-        with col_edit:
-            st.markdown("**Acciones**")
-
-            if pedido.get("tipo") == "factura":
-                with st.expander("Datos de la remisión y entrega"):
-                    with st.form(f"remision_datos_{edit_key}"):
-                        folio_edit = st.text_input("Folio interno", value=pedido["folio_remision"])
-                        direccion_edit = st.text_input("Domicilio de entrega (opcional)", value=pedido.get("domicilio_entrega", ""))
-                        estados_pago = ["Por confirmar", "Pendiente", "Pagado", "Pago parcial"]
-                        estado_edit = st.selectbox("Estado de pago", estados_pago,
-                            index=estados_pago.index(pedido.get("estado_pago", "Por confirmar")))
-                        medio_edit = st.text_input("Medio de pago (opcional)", value=pedido.get("medio_pago", ""))
-                        cfdi_edit = st.text_input("Folio fiscal del CFDI relacionado (opcional)", value=pedido.get("cfdi_referencia", ""))
-                        observaciones_edit = st.text_area("Observaciones de entrega (opcional)", value=pedido.get("observaciones_remision", ""))
-                        if st.form_submit_button("Guardar datos de remisión"):
-                            if not folio_edit.strip():
-                                st.error("El folio no puede estar vacío.")
-                            elif any(p is not pedido and p.get("folio_remision") == folio_edit.strip() for p in st.session_state.pedidos):
-                                st.error("Ese folio ya existe en otro pedido de esta sesión.")
-                            else:
-                                pedido.update(folio_remision=folio_edit.strip(), domicilio_entrega=direccion_edit.strip(),
-                                    estado_pago=estado_edit, medio_pago=medio_edit.strip(), cfdi_referencia=cfdi_edit.strip(),
-                                    observaciones_remision=observaciones_edit.strip())
-                                st.rerun()
-
-
-            # Cambiar contacto asignado
-            contactos_list = list(CONTACTOS.keys())
-            idx_contacto_actual = (
-                contactos_list.index(pedido["contacto"])
-                if pedido["contacto"] in contactos_list else 0
+            for ticket in st.session_state.pedidos:
+                ticket.setdefault("_ui_id", uuid4().hex)
+            indices_tickets = {ticket["_ui_id"]: i for i, ticket in enumerate(st.session_state.pedidos)}
+            etiquetas_tickets = {
+                ticket["_ui_id"]: (
+                    f"{i+1}. {ticket['cliente']} ({ticket['contacto']}) - ${ticket['nuevo_total']:,.2f}"
+                ) for i, ticket in enumerate(st.session_state.pedidos)
+            }
+            ticket_seleccionado = st.selectbox(
+                "Selecciona el ticket",
+                list(indices_tickets),
+                key="modificar_ticket_seleccionado",
+                format_func=etiquetas_tickets.get,
             )
-            nuevo_contacto = st.selectbox(
-                "Contacto asignado",
-                contactos_list,
-                index=idx_contacto_actual,
-                key=f"contacto_mod_{edit_key}",
-            )
-            if nuevo_contacto != pedido["contacto"]:
-                pedido["contacto"] = nuevo_contacto
-                pedido["telefono"] = CONTACTOS[nuevo_contacto]
-                pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
-                st.rerun()
 
-            if pedido.get("tipo") == "factura":
-                st.caption("Costo ajustado = costo base ÷ (1 − impuestos/100). La diferencia sube también la venta; adicional y comisión aumentan la utilidad.")
-                rev_factura = pedido.get("revision_factura", 0)
-                with st.form(f"editar_factura_{edit_key}_{rev_factura}"):
-                    envio_edit = st.number_input("2. Envío a integrar en los precios ($)", min_value=0.0,
-                        value=float(pedido["envio_integrado"]), key=f"fe_env_{edit_key}_{rev_factura}")
-                    comision_edit = st.number_input("3. Comisión ($)", min_value=0.0,
-                        value=float(pedido["comision_integrada"]), key=f"fe_com_{edit_key}_{rev_factura}")
-                    pct_edit = st.number_input("Impuestos sobre el total (%)", min_value=0.0, max_value=99.99,
-                        value=min(99.99, float(pedido["lineas_factura"][0]["incremento_pct"])),
-                        key=f"fe_pct_{edit_key}_{rev_factura}")
-                    lineas_edit = []
-                    faltan_precios_edit = False
-                    for j, linea in enumerate(pedido["lineas_factura"]):
-                        opciones_edit = sorted(st.session_state.precios_dict)
-                        clave_actual = resolver_clave_catalogo(linea["nombre"], opciones_edit)
-                        if clave_actual is None:
-                            opciones_edit = [linea["nombre"]] + opciones_edit
-                            clave_actual = linea["nombre"]
-                        nombre_edit = st.selectbox("Producto", opciones_edit,
-                            index=opciones_edit.index(clave_actual),
-                            key=f"fe_prod_{edit_key}_{rev_factura}_{j}")
-                        base = unidad_base_producto(nombre_edit, st.session_state.precios_dict)
-                        unidad_edit = "g" if base == "kg" else base
-                        cantidad_original = float(linea.get("cantidad", linea.get("gramos", 0)))
-                        if unidad_edit != linea.get("unidad", "g"):
-                            cantidad_original = 0.0
-                        cantidad_edit = st.number_input(f"Cantidad ({unidad_edit}, 0 para quitar)", min_value=0.0,
-                            value=cantidad_original, step=10.0 if unidad_edit == "g" else 1.0,
-                            key=f"fe_cant_{edit_key}_{rev_factura}_{j}")
-                        if cantidad_edit > 0 and nombre_edit not in st.session_state.precios_dict:
-                            faltan_precios_edit = True
-                            st.error("Producto ausente del catálogo actual.")
-                        elif cantidad_edit > 0:
-                            peso_unit = st.session_state.precios_dict[nombre_edit]["gramos_por_unidad"]
-                            peso = cantidad_edit if unidad_edit == "g" else cantidad_edit * peso_unit
-                            lineas_edit.append({**linea, "nombre": nombre_edit.title(),
-                                "gramos": peso, "cantidad": cantidad_edit, "unidad": unidad_edit,
-                                "gramos_por_unidad": peso_unit, "incremento_pct": pct_edit,
-                                "precio_kg": st.session_state.precios_dict[nombre_edit]["precio_unitario"],
-                                "costo_kg": st.session_state.costos_dict[nombre_edit]["costo_unitario"]})
-                    if st.form_submit_button("Guardar cambios de factura"):
-                        if faltan_precios_edit:
-                            st.error("No se guardaron cambios: faltan precios en la hoja seleccionada.")
-                        elif not lineas_edit:
-                            st.error("Conserva al menos un producto o elimina el ticket completo.")
-                        else:
-                            try:
-                                productos_edit = calcular_productos_factura(lineas_edit, envio_edit, comision_edit,
-                                    modalidad=pedido.get("catalogo_origen", "MENUDEO"))
-                            except ValueError as error:
-                                st.error(str(error))
-                            else:
-                                pedido.update(lineas_factura=lineas_edit, productos=productos_edit,
-                                    envio_integrado=envio_edit, comision_integrada=comision_edit,
-                                    lleva_envio=False, descuento=0.0)
-                                pedido["revision_factura"] = rev_factura + 1
-                                pedido.update(totales_pedido(pedido, descuento=0.0))
-                                pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
-                                st.rerun()
-                mostrar_resumen_factura(pedido["productos"])
-            else:
-                # Cambiar envío
-                nuevo_envio = st.checkbox(
-                    "Lleva envío", value=pedido["lleva_envio"], key=f"envio_{edit_key}"
+            idx_sel = indices_tickets[ticket_seleccionado]
+            pedido = st.session_state.pedidos[idx_sel]
+            if pedido.get("catalogo_origen", "MENUDEO") != st.session_state["catalogo_activo"]:
+                st.error("Este ticket pertenece a otra lista. Selecciona su modalidad para modificarlo.")
+                st.stop()
+            edit_key = f"{pedido['_ui_id']}_{pedido.get('_ui_revision', 0)}"
+
+            col_vista, col_edit = st.columns([1, 1])
+
+            with col_vista:
+                st.markdown("**Vista actual**")
+                png_bytes = generar_ticket_png(pedido)
+                st.image(png_bytes, width=380)
+
+            with col_edit:
+                st.markdown("**Acciones**")
+
+                if pedido.get("tipo") == "factura":
+                    with st.expander("Datos de la remisión y entrega"):
+                        with st.form(f"remision_datos_{edit_key}"):
+                            folio_edit = st.text_input("Folio interno", value=pedido["folio_remision"])
+                            direccion_edit = st.text_input("Domicilio de entrega (opcional)", value=pedido.get("domicilio_entrega", ""))
+                            estados_pago = ["Por confirmar", "Pendiente", "Pagado", "Pago parcial"]
+                            estado_edit = st.selectbox("Estado de pago", estados_pago,
+                                index=estados_pago.index(pedido.get("estado_pago", "Por confirmar")))
+                            medio_edit = st.text_input("Medio de pago (opcional)", value=pedido.get("medio_pago", ""))
+                            cfdi_edit = st.text_input("Folio fiscal del CFDI relacionado (opcional)", value=pedido.get("cfdi_referencia", ""))
+                            observaciones_edit = st.text_area("Observaciones de entrega (opcional)", value=pedido.get("observaciones_remision", ""))
+                            if st.form_submit_button("Guardar datos de remisión"):
+                                if not folio_edit.strip():
+                                    st.error("El folio no puede estar vacío.")
+                                elif any(p is not pedido and p.get("folio_remision") == folio_edit.strip() for p in st.session_state.pedidos):
+                                    st.error("Ese folio ya existe en otro pedido de esta sesión.")
+                                else:
+                                    pedido.update(folio_remision=folio_edit.strip(), domicilio_entrega=direccion_edit.strip(),
+                                        estado_pago=estado_edit, medio_pago=medio_edit.strip(), cfdi_referencia=cfdi_edit.strip(),
+                                        observaciones_remision=observaciones_edit.strip())
+                                    st.rerun()
+
+
+                # Cambiar contacto asignado
+                contactos_list = list(CONTACTOS.keys())
+                idx_contacto_actual = (
+                    contactos_list.index(pedido["contacto"])
+                    if pedido["contacto"] in contactos_list else 0
                 )
-                if nuevo_envio != pedido["lleva_envio"]:
-                    pedido["lleva_envio"] = nuevo_envio
-                    totales = totales_pedido(pedido, descuento=0.0)
-                    pedido.update(totales)
-                    pedido["descuento"] = 0.0
+                nuevo_contacto = st.selectbox(
+                    "Contacto asignado",
+                    contactos_list,
+                    index=idx_contacto_actual,
+                    key=f"contacto_mod_{edit_key}",
+                )
+                if nuevo_contacto != pedido["contacto"]:
+                    pedido["contacto"] = nuevo_contacto
+                    pedido["telefono"] = CONTACTOS[nuevo_contacto]
                     pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
                     st.rerun()
 
-                resumen_envio = totales_pedido(pedido)
-                st.caption(f"Peso: {resumen_envio['peso_kg']:g} kg · " +
-                    ("Envío gratis por superar 35 kg" if resumen_envio["envio_gratis"] else
-                     f"Envío: ${resumen_envio['costo_envio']:,.2f}"))
-                st.markdown("**Productos del ticket**")
-                if pedido["productos"]:
-                    for i, (nombre, gr, cto, vta) in enumerate(pedido["productos"]):
-                        col_p, col_g, col_b = st.columns([3, 2, 1])
-                        opciones_edit = sorted(st.session_state.precios_dict)
-                        clave_actual = resolver_clave_catalogo(nombre, opciones_edit)
-                        if clave_actual is None:
-                            opciones_edit = [nombre] + opciones_edit
-                            clave_actual = nombre
-                        nombre_edit = col_p.selectbox("Producto", opciones_edit,
-                            index=opciones_edit.index(clave_actual), key=f"prod_{edit_key}_{i}")
-                        with col_g:
-                            base_edit = unidad_base_producto(nombre_edit, st.session_state.precios_dict)
-                            unidad_edit = "g" if base_edit == "kg" else base_edit
-                            previa = cantidad_linea(pedido["productos"][i])
-                            if unidad_edit != unidad_visual_linea(pedido["productos"][i]):
-                                previa = 0.0
-                            nuevos_gr = st.number_input(unidad_edit, min_value=0.0,
-                                value=float(previa), step=50.0 if unidad_edit == "g" else 1.0,
-                                key=f"gr_{edit_key}_{i}_{unidad_edit}", label_visibility="collapsed")
-                        with col_b:
-                            if st.button("🗑️", key=f"del_{edit_key}_{i}"):
-                                pedido["productos"].pop(i)
-                                totales = totales_pedido(pedido, descuento=0.0)
-                                pedido.update(totales)
-                                pedido["descuento"] = 0.0
-                                if not pedido["productos"]:
-                                    st.session_state.pedidos.pop(idx_sel)
-                                pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
-                                st.rerun()
-
-                        if (nuevos_gr != cantidad_linea(pedido["productos"][i]) or nombre_edit != clave_actual) and nuevos_gr > 0:
-                            key = nombre_edit
-                            if key not in st.session_state.precios_dict:
-                                st.error("Producto ausente de la hoja actual. Selecciona uno disponible o elimina la línea.")
+                if pedido.get("tipo") == "factura":
+                    st.caption("Costo ajustado = costo base ÷ (1 − impuestos/100). La diferencia sube también la venta; adicional y comisión aumentan la utilidad.")
+                    rev_factura = pedido.get("revision_factura", 0)
+                    with st.form(f"editar_factura_{edit_key}_{rev_factura}"):
+                        envio_edit = st.number_input("2. Envío a integrar en los precios ($)", min_value=0.0,
+                            value=float(pedido["envio_integrado"]), key=f"fe_env_{edit_key}_{rev_factura}")
+                        comision_edit = st.number_input("3. Comisión ($)", min_value=0.0,
+                            value=float(pedido["comision_integrada"]), key=f"fe_com_{edit_key}_{rev_factura}")
+                        pct_edit = st.number_input("Impuestos sobre el total (%)", min_value=0.0, max_value=99.99,
+                            value=min(99.99, float(pedido["lineas_factura"][0]["incremento_pct"])),
+                            key=f"fe_pct_{edit_key}_{rev_factura}")
+                        lineas_edit = []
+                        faltan_precios_edit = False
+                        for j, linea in enumerate(pedido["lineas_factura"]):
+                            opciones_edit = sorted(st.session_state.precios_dict)
+                            clave_actual = resolver_clave_catalogo(linea["nombre"], opciones_edit)
+                            if clave_actual is None:
+                                opciones_edit = [linea["nombre"]] + opciones_edit
+                                clave_actual = linea["nombre"]
+                            nombre_edit = st.selectbox("Producto", opciones_edit,
+                                index=opciones_edit.index(clave_actual),
+                                key=f"fe_prod_{edit_key}_{rev_factura}_{j}")
+                            base = unidad_base_producto(nombre_edit, st.session_state.precios_dict)
+                            unidad_edit = "g" if base == "kg" else base
+                            cantidad_original = float(linea.get("cantidad", linea.get("gramos", 0)))
+                            if unidad_edit != linea.get("unidad", "g"):
+                                cantidad_original = 0.0
+                            cantidad_edit = st.number_input(f"Cantidad ({unidad_edit}, 0 para quitar)", min_value=0.0,
+                                value=cantidad_original, step=10.0 if unidad_edit == "g" else 1.0,
+                                key=f"fe_cant_{edit_key}_{rev_factura}_{j}")
+                            if cantidad_edit > 0 and nombre_edit not in st.session_state.precios_dict:
+                                faltan_precios_edit = True
+                                st.error("Producto ausente del catálogo actual.")
+                            elif cantidad_edit > 0:
+                                peso_unit = st.session_state.precios_dict[nombre_edit]["gramos_por_unidad"]
+                                peso = cantidad_edit if unidad_edit == "g" else cantidad_edit * peso_unit
+                                lineas_edit.append({**linea, "nombre": nombre_edit.title(),
+                                    "gramos": peso, "cantidad": cantidad_edit, "unidad": unidad_edit,
+                                    "gramos_por_unidad": peso_unit, "incremento_pct": pct_edit,
+                                    "precio_kg": st.session_state.precios_dict[nombre_edit]["precio_unitario"],
+                                    "costo_kg": st.session_state.costos_dict[nombre_edit]["costo_unitario"]})
+                        if st.form_submit_button("Guardar cambios de factura"):
+                            if faltan_precios_edit:
+                                st.error("No se guardaron cambios: faltan precios en la hoja seleccionada.")
+                            elif not lineas_edit:
+                                st.error("Conserva al menos un producto o elimina el ticket completo.")
                             else:
-                                pedido["productos"][i] = calcular_linea_catalogo(
-                                    key, nuevos_gr, st.session_state.precios_dict,
-                                    st.session_state.costos_dict, unidad_edit)
+                                try:
+                                    productos_edit = calcular_productos_factura(lineas_edit, envio_edit, comision_edit,
+                                        modalidad=pedido.get("catalogo_origen", "MENUDEO"))
+                                except ValueError as error:
+                                    st.error(str(error))
+                                else:
+                                    pedido.update(lineas_factura=lineas_edit, productos=productos_edit,
+                                        envio_integrado=envio_edit, comision_integrada=comision_edit,
+                                        lleva_envio=False, descuento=0.0)
+                                    pedido["revision_factura"] = rev_factura + 1
+                                    pedido.update(totales_pedido(pedido, descuento=0.0))
+                                    pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
+                                    st.rerun()
+                    mostrar_resumen_factura(pedido["productos"])
+                else:
+                    # Cambiar envío
+                    nuevo_envio = st.checkbox(
+                        "Lleva envío", value=pedido["lleva_envio"], key=f"envio_{edit_key}"
+                    )
+                    if nuevo_envio != pedido["lleva_envio"]:
+                        pedido["lleva_envio"] = nuevo_envio
+                        totales = totales_pedido(pedido, descuento=0.0)
+                        pedido.update(totales)
+                        pedido["descuento"] = 0.0
+                        pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
+                        st.rerun()
+
+                    resumen_envio = totales_pedido(pedido)
+                    st.caption(f"Peso: {resumen_envio['peso_kg']:g} kg · " +
+                        ("Envío gratis por superar 35 kg" if resumen_envio["envio_gratis"] else
+                         f"Envío: ${resumen_envio['costo_envio']:,.2f}"))
+                    st.markdown("**Productos del ticket**")
+                    if pedido["productos"]:
+                        for i, (nombre, gr, cto, vta) in enumerate(pedido["productos"]):
+                            col_p, col_g, col_b = st.columns([3, 2, 1])
+                            opciones_edit = sorted(st.session_state.precios_dict)
+                            clave_actual = resolver_clave_catalogo(nombre, opciones_edit)
+                            if clave_actual is None:
+                                opciones_edit = [nombre] + opciones_edit
+                                clave_actual = nombre
+                            nombre_edit = col_p.selectbox("Producto", opciones_edit,
+                                index=opciones_edit.index(clave_actual), key=f"prod_{edit_key}_{i}")
+                            with col_g:
+                                base_edit = unidad_base_producto(nombre_edit, st.session_state.precios_dict)
+                                unidad_edit = "g" if base_edit == "kg" else base_edit
+                                previa = cantidad_linea(pedido["productos"][i])
+                                if unidad_edit != unidad_visual_linea(pedido["productos"][i]):
+                                    previa = 0.0
+                                nuevos_gr = st.number_input(unidad_edit, min_value=0.0,
+                                    value=float(previa), step=50.0 if unidad_edit == "g" else 1.0,
+                                    key=f"gr_{edit_key}_{i}_{unidad_edit}", label_visibility="collapsed")
+                            with col_b:
+                                if st.button("🗑️", key=f"del_{edit_key}_{i}"):
+                                    pedido["productos"].pop(i)
+                                    totales = totales_pedido(pedido, descuento=0.0)
+                                    pedido.update(totales)
+                                    pedido["descuento"] = 0.0
+                                    if not pedido["productos"]:
+                                        st.session_state.pedidos.pop(idx_sel)
+                                    pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
+                                    st.rerun()
+
+                            if (nuevos_gr != cantidad_linea(pedido["productos"][i]) or nombre_edit != clave_actual) and nuevos_gr > 0:
+                                key = nombre_edit
+                                if key not in st.session_state.precios_dict:
+                                    st.error("Producto ausente de la hoja actual. Selecciona uno disponible o elimina la línea.")
+                                else:
+                                    pedido["productos"][i] = calcular_linea_catalogo(
+                                        key, nuevos_gr, st.session_state.precios_dict,
+                                        st.session_state.costos_dict, unidad_edit)
+                                    totales = totales_pedido(pedido, descuento=0.0)
+                                    pedido.update(totales)
+                                    pedido["descuento"] = 0.0
+                                    pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
+                                    st.rerun()
+
+                    # Agregar producto
+                    st.markdown("**Agregar producto**")
+                    col_np, col_ng, col_nb = st.columns([3, 1, 1])
+                    with col_np:
+                        opciones_prod = ["", "➕ Crear nuevo producto"] + sorted(st.session_state.precios_dict.keys())
+                        nuevo_prod = st.selectbox(
+                            "Producto",
+                            opciones_prod,
+                            format_func=lambda x: x.title() if x and not x.startswith("➕") else (x or "-- selecciona --"),
+                            key=f"nuevo_prod_{edit_key}",
+                            label_visibility="collapsed",
+                        )
+                    with col_ng:
+                        unidad_nuevo = ("g" if unidad_base_producto(nuevo_prod, st.session_state.precios_dict) == "kg"
+                                        else unidad_base_producto(nuevo_prod, st.session_state.precios_dict))
+                        nuevos_g = st.number_input(unidad_nuevo, min_value=0.0,
+                            value=500.0 if unidad_nuevo == "g" else 1.0,
+                            step=50.0 if unidad_nuevo == "g" else 1.0,
+                            key=f"nuevo_g_{edit_key}_{unidad_nuevo}", label_visibility="collapsed")
+                    with col_nb:
+                        if st.button("➕", key=f"add_{edit_key}"):
+                            if nuevo_prod and nuevo_prod != "➕ Crear nuevo producto" and nuevos_g > 0:
+                                pedido["productos"].append(calcular_linea_catalogo(
+                                    nuevo_prod, nuevos_g, st.session_state.precios_dict,
+                                    st.session_state.costos_dict, unidad_nuevo))
                                 totales = totales_pedido(pedido, descuento=0.0)
                                 pedido.update(totales)
                                 pedido["descuento"] = 0.0
                                 pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
                                 st.rerun()
 
-                # Agregar producto
-                st.markdown("**Agregar producto**")
-                col_np, col_ng, col_nb = st.columns([3, 1, 1])
-                with col_np:
-                    opciones_prod = ["", "➕ Crear nuevo producto"] + sorted(st.session_state.precios_dict.keys())
-                    nuevo_prod = st.selectbox(
-                        "Producto",
-                        opciones_prod,
-                        format_func=lambda x: x.title() if x and not x.startswith("➕") else (x or "-- selecciona --"),
-                        key=f"nuevo_prod_{edit_key}",
-                        label_visibility="collapsed",
-                    )
-                with col_ng:
-                    unidad_nuevo = ("g" if unidad_base_producto(nuevo_prod, st.session_state.precios_dict) == "kg"
-                                    else unidad_base_producto(nuevo_prod, st.session_state.precios_dict))
-                    nuevos_g = st.number_input(unidad_nuevo, min_value=0.0,
-                        value=500.0 if unidad_nuevo == "g" else 1.0,
-                        step=50.0 if unidad_nuevo == "g" else 1.0,
-                        key=f"nuevo_g_{edit_key}_{unidad_nuevo}", label_visibility="collapsed")
-                with col_nb:
-                    if st.button("➕", key=f"add_{edit_key}"):
-                        if nuevo_prod and nuevo_prod != "➕ Crear nuevo producto" and nuevos_g > 0:
-                            pedido["productos"].append(calcular_linea_catalogo(
-                                nuevo_prod, nuevos_g, st.session_state.precios_dict,
-                                st.session_state.costos_dict, unidad_nuevo))
-                            totales = totales_pedido(pedido, descuento=0.0)
-                            pedido.update(totales)
-                            pedido["descuento"] = 0.0
-                            pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
-                            st.rerun()
+                    if nuevo_prod == "➕ Crear nuevo producto":
+                        if nuevos_g <= 0:
+                            st.warning("Captura los gramos antes de crear y agregar el producto.")
+                        else:
+                            clave_nueva = formulario_nuevo_producto(f"modificar_{edit_key}")
+                            if clave_nueva:
+                                pedido["productos"].append(calcular_linea_catalogo(
+                                    clave_nueva, nuevos_g if unidad_nuevo == "g" else 1,
+                                    st.session_state.precios_dict, st.session_state.costos_dict,
+                                    "g" if unidad_base_producto(clave_nueva, st.session_state.precios_dict) == "kg"
+                                        else unidad_base_producto(clave_nueva, st.session_state.precios_dict)))
+                                pedido.update(totales_pedido(pedido, descuento=0.0))
+                                pedido["descuento"] = 0.0
+                                pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
+                                st.rerun()
 
-                if nuevo_prod == "➕ Crear nuevo producto":
-                    if nuevos_g <= 0:
-                        st.warning("Captura los gramos antes de crear y agregar el producto.")
-                    else:
-                        clave_nueva = formulario_nuevo_producto(f"modificar_{edit_key}")
-                        if clave_nueva:
-                            pedido["productos"].append(calcular_linea_catalogo(
-                                clave_nueva, nuevos_g if unidad_nuevo == "g" else 1,
-                                st.session_state.precios_dict, st.session_state.costos_dict,
-                                "g" if unidad_base_producto(clave_nueva, st.session_state.precios_dict) == "kg"
-                                    else unidad_base_producto(clave_nueva, st.session_state.precios_dict)))
-                            pedido.update(totales_pedido(pedido, descuento=0.0))
-                            pedido["descuento"] = 0.0
-                            pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
-                            st.rerun()
-
-            st.divider()
-            if st.button("🗑️ Eliminar ticket completo", key=f"del_ticket_{edit_key}"):
-                st.session_state.pedidos.pop(idx_sel)
-                pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
-                st.rerun()
+                st.divider()
+                if st.button("🗑️ Eliminar ticket completo", key=f"del_ticket_{edit_key}"):
+                    st.session_state.pedidos.pop(idx_sel)
+                    pedido["_ui_revision"] = pedido.get("_ui_revision", 0) + 1
+                    st.rerun()
 
 
 # ============================
 # Tab 4: Resumen
 # ============================
 with tab_resumen:
-    pedidos = st.session_state.pedidos
-    # El envío a Bluefy es exclusivamente MANUAL: se seleccionan tickets abajo.
-    # No hay casilla ni envío automático al generar nuevos pedidos.
-    if not pedidos:
-        st.info("Aún no hay tickets generados.")
+    if not catalogo_disponible:
+        st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
     else:
-        st.divider()
-        st.subheader("📥 Descargar")
-
-        # Conserva ZIP/PNG, pero evita procesar imágenes mientras esté oculto.
-        zip_buf = io.BytesIO()
-        if MOSTRAR_EXPORTACIONES_TICKETS:
-            with zipfile.ZipFile(zip_buf, "w") as zf:
-                for p in pedidos:
-                    png = generar_ticket_png(p)
-                    zf.writestr(f"{p['cliente'].replace(' ', '_')}.png", png)
-            zip_buf.seek(0)
-
-        # ---- Gastos extra para el CSV (independiente de tickets/utilidad/análisis) ----
-        st.divider()
-        st.subheader("💸 Gastos adicionales")
-        st.caption(
-            "Registra gastos como gasolina, empaques, etc. Se sumarán como filas extra "
-            "en el CSV descargable, asignados al contacto que pagó. **No afectan los tickets, "
-            "la utilidad, ni el análisis de clientes.**"
-        )
-
-        with st.expander("➕ Agregar gasto", expanded=False):
-            cg1, cg2, cg3, cg4 = st.columns([1, 2, 1, 1])
-            with cg1:
-                gasto_contacto = st.selectbox(
-                    "Contacto",
-                    list(CONTACTOS.keys()),
-                    key="gasto_contacto",
-                )
-            with cg2:
-                gasto_concepto = st.text_input(
-                    "Concepto",
-                    placeholder="ej: Gasolina, Bolsas, Estacionamiento",
-                    key="gasto_concepto",
-                )
-            with cg3:
-                gasto_monto = st.number_input(
-                    "Monto",
-                    min_value=0.0,
-                    step=10.0,
-                    key="gasto_monto",
-                )
-            with cg4:
-                st.write("")
-                st.write("")
-                if st.button("Agregar", use_container_width=True):
-                    if gasto_monto > 0:
-                        st.session_state.gastos_sesion.append({
-                            "contacto": gasto_contacto,
-                            "concepto": gasto_concepto.strip() or "Gasto",
-                            "monto": float(gasto_monto),
-                        })
-                        st.rerun()
-                    else:
-                        st.error("El monto debe ser mayor a 0")
-
-        if st.session_state.gastos_sesion:
-            st.markdown("**Gastos registrados en esta sesión:**")
-            for idx, g in enumerate(st.session_state.gastos_sesion):
-                gc1, gc2, gc3, gc4 = st.columns([1, 2, 1, 1])
-                gc1.text(g["contacto"])
-                gc2.text(g["concepto"])
-                gc3.text(f"${g['monto']:,.2f}")
-                with gc4:
-                    if st.button("🗑️", key=f"del_gasto_{idx}"):
-                        st.session_state.gastos_sesion.pop(idx)
-                        st.rerun()
-
-            # Resumen rápido por contacto
-            total_por_contacto = {}
-            for g in st.session_state.gastos_sesion:
-                total_por_contacto[g["contacto"]] = total_por_contacto.get(g["contacto"], 0) + g["monto"]
-            resumen_gastos = "  |  ".join(
-                f"{c}: ${m:,.2f}" for c, m in total_por_contacto.items()
-            )
-            st.caption(f"Total gastos: {resumen_gastos}")
-
-        # ---- CSV de resumen (incluye gastos como filas extra con cliente='GASTO') ----
-        data = {nombre: [] for nombre in CONTACTOS.keys()}
-        costos = {nombre: [] for nombre in CONTACTOS.keys()}
-        # 1. Filas de clientes (pedidos normales)
-        for p in pedidos:
-            data[p["contacto"]].append(p["cliente"])
-            costos[p["contacto"]].append(f"{p['subtotal_costo']:.2f}")
-        # 2. Filas de gastos (independientes, marcadas como 'GASTO')
-        for g in st.session_state.gastos_sesion:
-            etiqueta = f"GASTO: {g['concepto']}" if g["concepto"] else "GASTO"
-            data[g["contacto"]].append(etiqueta)
-            costos[g["contacto"]].append(f"{g['monto']:.2f}")
-
-        max_p = max((len(v) for v in data.values()), default=0)
-        for key in data:
-            while len(data[key]) < max_p:
-                data[key].append("")
-                costos[key].append("")
-        merged = []
-        for i in range(max_p):
-            row = []
-            for key in data:
-                row.append(data[key][i])
-                row.append(costos[key][i])
-            merged.append(row)
-        columnas = []
-        for key in data:
-            columnas.append(key)
-            columnas.append("COSTO")
-        df_csv = pd.DataFrame(merged, columns=columnas)
-        csv_bytes = df_csv.to_csv(index=False).encode("utf-8")
-
-        st.divider()
-        st.subheader("TICKET IMPRESO")
-        st.caption("Marca los clientes que quieres imprimir directamente desde Bluefy.")
-        indices_impresos = seleccionar_tickets_impresos(pedidos)
-        _bluefy_widget_envio(pedidos, indices_impresos)
-
-        # Exportaciones de 58 mm para Print Fast: conservar funciones, ocultar UI.
-        if MOSTRAR_DESCARGAS_PRINT_FAST:
-            st.divider()
-            descargar_tickets_impresos(pedidos, indices_impresos)
-
-        # Descargas normales: preservar el ZIP y PDF originales con costos.
-        if MOSTRAR_EXPORTACIONES_TICKETS:
-            st.divider()
-            st.markdown("**Descargas habituales (incluyen costos)**")
-            col_zip, col_pdf = st.columns(2)
-            with col_zip:
-                st.download_button(
-                    "📦 Descargar ZIP con tickets",
-                    data=zip_buf.getvalue(),
-                    file_name="tickets_generados.zip",
-                    mime="application/zip",
-                    use_container_width=True,
-                )
-            with col_pdf:
-                st.download_button(
-                    "📄 Descargar tickets en PDF",
-                    data=generar_tickets_pdf(pedidos),
-                    file_name="tickets_para_imprimir.pdf",
-                    mime="application/pdf",
-                    use_container_width=True,
-                    key="descargar_tickets_pdf",
-                )
-            st.caption("PDF en carta horizontal: dos recuadros del mismo tamaño por hoja, listos para recortar y engrapar. Cada recuadro indica Parte 1 de 2, Parte 2 de 2, etc. Datos completos al inicio y encabezado breve en continuaciones; márgenes de al menos 1 cm. "
-                       "Lee primero el recuadro izquierdo y después el derecho. Al imprimir, usa tamaño real (100%) y una página por hoja.")
-        st.download_button(
-            "📄 Descargar CSV de pedidos",
-            data=csv_bytes,
-            file_name="pedidos_resumen.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
-
-        st.divider()
-        st.subheader("Resumen global de la sesión")
-
-        total_costo = sum(p["subtotal_costo"] for p in pedidos)
-        total_venta_bruta = sum(p["subtotal_venta"] for p in pedidos)
-        total_envios = sum(p["costo_envio"] for p in pedidos)
-        total_descuentos = sum(p["descuento"] for p in pedidos)
-        total_cobrado = sum(p["nuevo_total"] for p in pedidos)
-        utilidad_total = sum(p["utilidad"] for p in pedidos)
-        utilidad_pct = (utilidad_total / total_costo * 100) if total_costo > 0 else 0
-
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Tickets", len(pedidos))
-        c2.metric("Costo total", f"${total_costo:,.2f}")
-        c3.metric("Total cobrado", f"${total_cobrado:,.2f}")
-        c4.metric("Utilidad", f"${utilidad_total:,.2f}", f"{utilidad_pct:.2f}%")
-
-        c5, c6, c7 = st.columns(3)
-        c5.metric("Venta bruta productos", f"${total_venta_bruta:,.2f}")
-        c6.metric("Envíos cobrados", f"${total_envios:,.2f}")
-        c7.metric("Descuentos", f"${total_descuentos:,.2f}")
-
-        st.divider()
-        st.subheader("👤 Desglose por persona")
-
-        cols_personas = st.columns(len(CONTACTOS))
-        for idx, nombre_contacto in enumerate(CONTACTOS.keys()):
-            pc = [p for p in pedidos if p["contacto"] == nombre_contacto]
-            envios = sum(p["costo_envio"] for p in pc)
-            num_env = sum(1 for p in pc if p["costo_envio"] > 0)
-            costo_c = sum(p["subtotal_costo"] for p in pc)
-            util_c = sum(p["utilidad"] for p in pc)
-            util_pct_c = (util_c / costo_c * 100) if costo_c > 0 else 0
-
-            with cols_personas[idx]:
-                st.markdown(f"### {nombre_contacto}")
-                st.metric("Tickets", f"{len(pc)} ({num_env} con envío)")
-                st.metric("Envíos cobrados", f"${envios:,.2f}")
-                st.metric("Costo", f"${costo_c:,.2f}")
-                st.metric("Utilidad", f"${util_c:,.2f}", f"{util_pct_c:.2f}%")
-
-        st.divider()
-        st.subheader("⚖️ Cantidad consumida por producto y unidad")
-        cantidades_prod = {}
-        for p in pedidos:
-            for linea in p["productos"]:
-                clave = (linea[0], unidad_visual_linea(linea))
-                cantidades_prod[clave] = cantidades_prod.get(clave, 0) + cantidad_linea(linea)
-        if cantidades_prod:
-            st.dataframe(pd.DataFrame([
-                {"Producto": nombre, "Unidad": unidad, "Cantidad": cantidad}
-                for (nombre, unidad), cantidad in sorted(cantidades_prod.items())
-            ]), use_container_width=True, hide_index=True)
-
-        st.divider()
-        st.subheader("💾 Guardar al histórico")
-        st.caption(
-            "Guarda permanentemente estos pedidos en Google Sheets para análisis futuros. "
-            "Los datos quedan en las pestañas HISTORICO_TICKETS y HISTORICO_PRODUCTOS."
-        )
-
-        if st.session_state.get("historico_guardado_sesion", False):
-            st.success("✅ Esta sesión ya fue guardada al histórico.")
-            if st.button("Guardar de nuevo (duplicará registros)"):
-                st.session_state["historico_guardado_sesion"] = False
-                st.rerun()
+        pedidos = st.session_state.pedidos
+        # El envío a Bluefy es exclusivamente MANUAL: se seleccionan tickets abajo.
+        # No hay casilla ni envío automático al generar nuevos pedidos.
+        if not pedidos:
+            st.info("Aún no hay tickets generados.")
         else:
-            if st.button("💾 Guardar todos los tickets al histórico", type="primary"):
-                with st.spinner("Guardando en Google Sheets..."):
-                    tickets_g, productos_g = guardar_pedidos_en_historico(pedidos)
-                if tickets_g is None:
-                    st.error(f"Error al guardar: {productos_g}")
-                else:
-                    st.success(
-                        f"✅ Guardados {tickets_g} tickets y {productos_g} productos al histórico. "
-                        "Velos en la pestaña 'Análisis de clientes'."
-                    )
-                    st.session_state["historico_guardado_sesion"] = True
-                    cargar_historico.clear()
+            st.divider()
+            st.subheader("📥 Descargar")
 
-        st.divider()
-        if MOSTRAR_EXPORTACIONES_TICKETS:
-            with st.expander("Ver imágenes de los tickets", expanded=False):
-                cols_gal = st.columns(3)
-                for i, p in enumerate(pedidos):
-                    with cols_gal[i % 3]:
+            # Conserva ZIP/PNG, pero evita procesar imágenes mientras esté oculto.
+            zip_buf = io.BytesIO()
+            if MOSTRAR_EXPORTACIONES_TICKETS:
+                with zipfile.ZipFile(zip_buf, "w") as zf:
+                    for p in pedidos:
                         png = generar_ticket_png(p)
-                        st.image(png, caption=f"{p['cliente']} - ${p['nuevo_total']:,.2f}", use_container_width=True)
-                        st.download_button(
-                            "📄 Descargar este ticket en PDF",
-                            data=generar_tickets_pdf([p]),
-                            file_name=f"ticket_{i+1}.pdf",
-                            mime="application/pdf",
-                            key=f"pdf_ticket_galeria_{i}",
-                            use_container_width=True,
+                        zf.writestr(f"{p['cliente'].replace(' ', '_')}.png", png)
+                zip_buf.seek(0)
+
+            # ---- Gastos extra para el CSV (independiente de tickets/utilidad/análisis) ----
+            st.divider()
+            st.subheader("💸 Gastos adicionales")
+            st.caption(
+                "Registra gastos como gasolina, empaques, etc. Se sumarán como filas extra "
+                "en el CSV descargable, asignados al contacto que pagó. **No afectan los tickets, "
+                "la utilidad, ni el análisis de clientes.**"
+            )
+
+            with st.expander("➕ Agregar gasto", expanded=False):
+                cg1, cg2, cg3, cg4 = st.columns([1, 2, 1, 1])
+                with cg1:
+                    gasto_contacto = st.selectbox(
+                        "Contacto",
+                        list(CONTACTOS.keys()),
+                        key="gasto_contacto",
+                    )
+                with cg2:
+                    gasto_concepto = st.text_input(
+                        "Concepto",
+                        placeholder="ej: Gasolina, Bolsas, Estacionamiento",
+                        key="gasto_concepto",
+                    )
+                with cg3:
+                    gasto_monto = st.number_input(
+                        "Monto",
+                        min_value=0.0,
+                        step=10.0,
+                        key="gasto_monto",
+                    )
+                with cg4:
+                    st.write("")
+                    st.write("")
+                    if st.button("Agregar", use_container_width=True):
+                        if gasto_monto > 0:
+                            st.session_state.gastos_sesion.append({
+                                "contacto": gasto_contacto,
+                                "concepto": gasto_concepto.strip() or "Gasto",
+                                "monto": float(gasto_monto),
+                            })
+                            st.rerun()
+                        else:
+                            st.error("El monto debe ser mayor a 0")
+
+            if st.session_state.gastos_sesion:
+                st.markdown("**Gastos registrados en esta sesión:**")
+                for idx, g in enumerate(st.session_state.gastos_sesion):
+                    gc1, gc2, gc3, gc4 = st.columns([1, 2, 1, 1])
+                    gc1.text(g["contacto"])
+                    gc2.text(g["concepto"])
+                    gc3.text(f"${g['monto']:,.2f}")
+                    with gc4:
+                        if st.button("🗑️", key=f"del_gasto_{idx}"):
+                            st.session_state.gastos_sesion.pop(idx)
+                            st.rerun()
+
+                # Resumen rápido por contacto
+                total_por_contacto = {}
+                for g in st.session_state.gastos_sesion:
+                    total_por_contacto[g["contacto"]] = total_por_contacto.get(g["contacto"], 0) + g["monto"]
+                resumen_gastos = "  |  ".join(
+                    f"{c}: ${m:,.2f}" for c, m in total_por_contacto.items()
+                )
+                st.caption(f"Total gastos: {resumen_gastos}")
+
+            # ---- CSV de resumen (incluye gastos como filas extra con cliente='GASTO') ----
+            data = {nombre: [] for nombre in CONTACTOS.keys()}
+            costos = {nombre: [] for nombre in CONTACTOS.keys()}
+            # 1. Filas de clientes (pedidos normales)
+            for p in pedidos:
+                data[p["contacto"]].append(p["cliente"])
+                costos[p["contacto"]].append(f"{p['subtotal_costo']:.2f}")
+            # 2. Filas de gastos (independientes, marcadas como 'GASTO')
+            for g in st.session_state.gastos_sesion:
+                etiqueta = f"GASTO: {g['concepto']}" if g["concepto"] else "GASTO"
+                data[g["contacto"]].append(etiqueta)
+                costos[g["contacto"]].append(f"{g['monto']:.2f}")
+
+            max_p = max((len(v) for v in data.values()), default=0)
+            for key in data:
+                while len(data[key]) < max_p:
+                    data[key].append("")
+                    costos[key].append("")
+            merged = []
+            for i in range(max_p):
+                row = []
+                for key in data:
+                    row.append(data[key][i])
+                    row.append(costos[key][i])
+                merged.append(row)
+            columnas = []
+            for key in data:
+                columnas.append(key)
+                columnas.append("COSTO")
+            df_csv = pd.DataFrame(merged, columns=columnas)
+            csv_bytes = df_csv.to_csv(index=False).encode("utf-8")
+
+            st.divider()
+            st.subheader("TICKET IMPRESO")
+            st.caption("Marca los clientes que quieres imprimir directamente desde Bluefy.")
+            indices_impresos = seleccionar_tickets_impresos(pedidos)
+            _bluefy_widget_envio(pedidos, indices_impresos)
+
+            # Exportaciones de 58 mm para Print Fast: conservar funciones, ocultar UI.
+            if MOSTRAR_DESCARGAS_PRINT_FAST:
+                st.divider()
+                descargar_tickets_impresos(pedidos, indices_impresos)
+
+            # Descargas normales: preservar el ZIP y PDF originales con costos.
+            if MOSTRAR_EXPORTACIONES_TICKETS:
+                st.divider()
+                st.markdown("**Descargas habituales (incluyen costos)**")
+                col_zip, col_pdf = st.columns(2)
+                with col_zip:
+                    st.download_button(
+                        "📦 Descargar ZIP con tickets",
+                        data=zip_buf.getvalue(),
+                        file_name="tickets_generados.zip",
+                        mime="application/zip",
+                        use_container_width=True,
+                    )
+                with col_pdf:
+                    st.download_button(
+                        "📄 Descargar tickets en PDF",
+                        data=generar_tickets_pdf(pedidos),
+                        file_name="tickets_para_imprimir.pdf",
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key="descargar_tickets_pdf",
+                    )
+                st.caption("PDF en carta horizontal: dos recuadros del mismo tamaño por hoja, listos para recortar y engrapar. Cada recuadro indica Parte 1 de 2, Parte 2 de 2, etc. Datos completos al inicio y encabezado breve en continuaciones; márgenes de al menos 1 cm. "
+                           "Lee primero el recuadro izquierdo y después el derecho. Al imprimir, usa tamaño real (100%) y una página por hoja.")
+            st.download_button(
+                "📄 Descargar CSV de pedidos",
+                data=csv_bytes,
+                file_name="pedidos_resumen.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+            st.divider()
+            st.subheader("Resumen global de la sesión")
+
+            total_costo = sum(p["subtotal_costo"] for p in pedidos)
+            total_venta_bruta = sum(p["subtotal_venta"] for p in pedidos)
+            total_envios = sum(p["costo_envio"] for p in pedidos)
+            total_descuentos = sum(p["descuento"] for p in pedidos)
+            total_cobrado = sum(p["nuevo_total"] for p in pedidos)
+            utilidad_total = sum(p["utilidad"] for p in pedidos)
+            utilidad_pct = (utilidad_total / total_costo * 100) if total_costo > 0 else 0
+
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Tickets", len(pedidos))
+            c2.metric("Costo total", f"${total_costo:,.2f}")
+            c3.metric("Total cobrado", f"${total_cobrado:,.2f}")
+            c4.metric("Utilidad", f"${utilidad_total:,.2f}", f"{utilidad_pct:.2f}%")
+
+            c5, c6, c7 = st.columns(3)
+            c5.metric("Venta bruta productos", f"${total_venta_bruta:,.2f}")
+            c6.metric("Envíos cobrados", f"${total_envios:,.2f}")
+            c7.metric("Descuentos", f"${total_descuentos:,.2f}")
+
+            st.divider()
+            st.subheader("👤 Desglose por persona")
+
+            cols_personas = st.columns(len(CONTACTOS))
+            for idx, nombre_contacto in enumerate(CONTACTOS.keys()):
+                pc = [p for p in pedidos if p["contacto"] == nombre_contacto]
+                envios = sum(p["costo_envio"] for p in pc)
+                num_env = sum(1 for p in pc if p["costo_envio"] > 0)
+                costo_c = sum(p["subtotal_costo"] for p in pc)
+                util_c = sum(p["utilidad"] for p in pc)
+                util_pct_c = (util_c / costo_c * 100) if costo_c > 0 else 0
+
+                with cols_personas[idx]:
+                    st.markdown(f"### {nombre_contacto}")
+                    st.metric("Tickets", f"{len(pc)} ({num_env} con envío)")
+                    st.metric("Envíos cobrados", f"${envios:,.2f}")
+                    st.metric("Costo", f"${costo_c:,.2f}")
+                    st.metric("Utilidad", f"${util_c:,.2f}", f"{util_pct_c:.2f}%")
+
+            st.divider()
+            st.subheader("⚖️ Cantidad consumida por producto y unidad")
+            cantidades_prod = {}
+            for p in pedidos:
+                for linea in p["productos"]:
+                    clave = (linea[0], unidad_visual_linea(linea))
+                    cantidades_prod[clave] = cantidades_prod.get(clave, 0) + cantidad_linea(linea)
+            if cantidades_prod:
+                st.dataframe(pd.DataFrame([
+                    {"Producto": nombre, "Unidad": unidad, "Cantidad": cantidad}
+                    for (nombre, unidad), cantidad in sorted(cantidades_prod.items())
+                ]), use_container_width=True, hide_index=True)
+
+            st.divider()
+            st.subheader("💾 Guardar al histórico")
+            st.caption(
+                "Guarda permanentemente estos pedidos en Google Sheets para análisis futuros. "
+                "Los datos quedan en las pestañas HISTORICO_TICKETS y HISTORICO_PRODUCTOS."
+            )
+
+            if st.session_state.get("historico_guardado_sesion", False):
+                st.success("✅ Esta sesión ya fue guardada al histórico.")
+                if st.button("Guardar de nuevo (duplicará registros)"):
+                    st.session_state["historico_guardado_sesion"] = False
+                    st.rerun()
+            else:
+                if st.button("💾 Guardar todos los tickets al histórico", type="primary"):
+                    with st.spinner("Guardando en Google Sheets..."):
+                        tickets_g, productos_g = guardar_pedidos_en_historico(pedidos)
+                    if tickets_g is None:
+                        st.error(f"Error al guardar: {productos_g}")
+                    else:
+                        st.success(
+                            f"✅ Guardados {tickets_g} tickets y {productos_g} productos al histórico. "
+                            "Velos en la pestaña 'Análisis de clientes'."
                         )
+                        st.session_state["historico_guardado_sesion"] = True
+                        cargar_historico.clear()
+
+            st.divider()
+            if MOSTRAR_EXPORTACIONES_TICKETS:
+                with st.expander("Ver imágenes de los tickets", expanded=False):
+                    cols_gal = st.columns(3)
+                    for i, p in enumerate(pedidos):
+                        with cols_gal[i % 3]:
+                            png = generar_ticket_png(p)
+                            st.image(png, caption=f"{p['cliente']} - ${p['nuevo_total']:,.2f}", use_container_width=True)
+                            st.download_button(
+                                "📄 Descargar este ticket en PDF",
+                                data=generar_tickets_pdf([p]),
+                                file_name=f"ticket_{i+1}.pdf",
+                                mime="application/pdf",
+                                key=f"pdf_ticket_galeria_{i}",
+                                use_container_width=True,
+                            )
 
 
 # ============================
@@ -4999,7 +5009,10 @@ def mostrar_analisis_clientes():
 
 
 with tab_analisis:
-    mostrar_analisis_clientes()
+    if not catalogo_disponible:
+        st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
+    else:
+        mostrar_analisis_clientes()
 
 
 # ============================
@@ -5504,10 +5517,13 @@ def generar_paginas_compra(lista):
 
 
 with tab_mayoreo:
-    st.subheader("🛒 Lista de compra")
-    st.caption("Pega pedidos por cliente. Las cantidades pueden aparecer al inicio o al final. "
-        "El nombre original se conserva y se relaciona por separado con el catálogo del ticket.")
-    ejemplo = """Laura
+    if not catalogo_disponible:
+        st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
+    else:
+        st.subheader("🛒 Lista de compra")
+        st.caption("Pega pedidos por cliente. Las cantidades pueden aparecer al inicio o al final. "
+            "El nombre original se conserva y se relaciona por separado con el catálogo del ticket.")
+        ejemplo = """Laura
 * 1 kg cebolla blanca
 * 2 bolsas de espinaca
 * 1 caja de huevo
@@ -5521,126 +5537,126 @@ Macry
 * Cebolla 500 g
 * Cebolla 4 piezas
 * Espinaca 1 bolsa"""
-    with st.expander("Ver ejemplo de formato"):
-        st.code(ejemplo, language="text")
-        st.caption("También: Hacienda Tlalpan / - Apio 2pz (2) / - Romero limpio 5kg (5000) / "
-            "- Cebollín 1 mjo 300gr (300) / - 20 kg de zanahoria (20000). "
-            "Los números entre paréntesis no se suman dos veces.")
-    texto_compra = st.text_area("Pega los pedidos completos aquí", height=330,
-        placeholder=ejemplo, key="texto_compra")
-    if st.button("🧮 Calcular lista de compra", type="primary"):
-        if not texto_compra.strip():
-            st.warning("Pega al menos un pedido.")
-        else:
-            st.session_state["lista_compra"] = construir_lista_compra(texto_compra,
-                list(st.session_state.precios_dict), st.session_state["catalogo_activo"])
-            st.session_state["compra_revision"] = st.session_state.get("compra_revision", 0) + 1
-            st.session_state.pop("compra_exportacion", None)
-    lc = st.session_state.get("lista_compra")
-    if lc and lc.get("version") != 3:
-        st.info("Vuelve a calcular la lista para activar la relación con el catálogo y conservar los nombres originales.")
-    elif lc:
-        if texto_compra != lc["texto"]:
-            st.info("Cambiaste el texto. Pulsa Calcular lista de compra para aplicar los cambios.")
-        items = lc["items"]
-        if lc["no_parseables"]:
-            with st.expander(f"⚠️ {len(lc['no_parseables'])} líneas pendientes, sin incluir en los totales", expanded=True):
-                for pendiente in lc["no_parseables"]:
-                    st.write(f"Línea {pendiente['linea']} · {pendiente['cliente']}: {pendiente['texto']}")
-                st.caption("Corrige las líneas en el texto y vuelve a calcular.")
-        if not items:
-            st.warning("No se detectaron productos con cantidades válidas.")
-        else:
-            revision = st.session_state.get("compra_revision", 0)
-            st.metric("Productos", len({i["clave_nombre"] for i in items}))
-            st.caption("Relaciona los productos con el catálogo activo usando el selector con búsqueda, "
-                "igual que en Tickets. El nombre de la lista nunca cambia. "
-                "La relación sólo se usa para consultar costo, precio y unidad.")
-            por_producto = {}
-            for item in items:
-                por_producto.setdefault(item["clave_nombre"], []).append(item)
-            opciones_catalogo = ["(Sin relacionar)"] + sorted(
-                nombre for nombre in st.session_state.precios_dict
-                if nombre in st.session_state.costos_dict)
-            for indice, (clave_original, registros) in enumerate(por_producto.items()):
-                original = registros[0]["producto"]
-                resumen = " + ".join(cantidad_compra_texto(i["cantidad"], i["unidad"]) for i in registros)
-                with st.expander(f"{original} · {resumen}", expanded=False):
-                    clave_widget = f"compra_match_{revision}_{indice}"
-                    if clave_widget not in st.session_state:
-                        sugerido = lc["relaciones"].get(clave_original)
-                        st.session_state[clave_widget] = sugerido if sugerido in opciones_catalogo else "(Sin relacionar)"
-                    elegido = st.selectbox("Relacionar con producto del catálogo", opciones_catalogo,
-                        key=clave_widget, help="Puedes escribir para buscar. No modifica el nombre original.")
-                    vinculado = None if elegido == "(Sin relacionar)" else elegido
-                    lc["relaciones"][clave_original] = vinculado
-                    if vinculado:
-                        p = st.session_state.precios_dict[vinculado]
-                        c = st.session_state.costos_dict[vinculado]
-                        st.caption(f"Costo: ${precio_numero_compra(c['costo_unitario'])}  ·  "
-                            f"Venta: ${precio_numero_compra(p['precio_unitario'])}  ·  "
-                            f"Unidad: {unidad_base_producto(vinculado, st.session_state.precios_dict)}")
+        with st.expander("Ver ejemplo de formato"):
+            st.code(ejemplo, language="text")
+            st.caption("También: Hacienda Tlalpan / - Apio 2pz (2) / - Romero limpio 5kg (5000) / "
+                "- Cebollín 1 mjo 300gr (300) / - 20 kg de zanahoria (20000). "
+                "Los números entre paréntesis no se suman dos veces.")
+        texto_compra = st.text_area("Pega los pedidos completos aquí", height=330,
+            placeholder=ejemplo, key="texto_compra")
+        if st.button("🧮 Calcular lista de compra", type="primary"):
+            if not texto_compra.strip():
+                st.warning("Pega al menos un pedido.")
+            else:
+                st.session_state["lista_compra"] = construir_lista_compra(texto_compra,
+                    list(st.session_state.precios_dict), st.session_state["catalogo_activo"])
+                st.session_state["compra_revision"] = st.session_state.get("compra_revision", 0) + 1
+                st.session_state.pop("compra_exportacion", None)
+        lc = st.session_state.get("lista_compra")
+        if lc and lc.get("version") != 3:
+            st.info("Vuelve a calcular la lista para activar la relación con el catálogo y conservar los nombres originales.")
+        elif lc:
+            if texto_compra != lc["texto"]:
+                st.info("Cambiaste el texto. Pulsa Calcular lista de compra para aplicar los cambios.")
+            items = lc["items"]
+            if lc["no_parseables"]:
+                with st.expander(f"⚠️ {len(lc['no_parseables'])} líneas pendientes, sin incluir en los totales", expanded=True):
+                    for pendiente in lc["no_parseables"]:
+                        st.write(f"Línea {pendiente['linea']} · {pendiente['cliente']}: {pendiente['texto']}")
+                    st.caption("Corrige las líneas en el texto y vuelve a calcular.")
+            if not items:
+                st.warning("No se detectaron productos con cantidades válidas.")
+            else:
+                revision = st.session_state.get("compra_revision", 0)
+                st.metric("Productos", len({i["clave_nombre"] for i in items}))
+                st.caption("Relaciona los productos con el catálogo activo usando el selector con búsqueda, "
+                    "igual que en Tickets. El nombre de la lista nunca cambia. "
+                    "La relación sólo se usa para consultar costo, precio y unidad.")
+                por_producto = {}
+                for item in items:
+                    por_producto.setdefault(item["clave_nombre"], []).append(item)
+                opciones_catalogo = ["(Sin relacionar)"] + sorted(
+                    nombre for nombre in st.session_state.precios_dict
+                    if nombre in st.session_state.costos_dict)
+                for indice, (clave_original, registros) in enumerate(por_producto.items()):
+                    original = registros[0]["producto"]
+                    resumen = " + ".join(cantidad_compra_texto(i["cantidad"], i["unidad"]) for i in registros)
+                    with st.expander(f"{original} · {resumen}", expanded=False):
+                        clave_widget = f"compra_match_{revision}_{indice}"
+                        if clave_widget not in st.session_state:
+                            sugerido = lc["relaciones"].get(clave_original)
+                            st.session_state[clave_widget] = sugerido if sugerido in opciones_catalogo else "(Sin relacionar)"
+                        elegido = st.selectbox("Relacionar con producto del catálogo", opciones_catalogo,
+                            key=clave_widget, help="Puedes escribir para buscar. No modifica el nombre original.")
+                        vinculado = None if elegido == "(Sin relacionar)" else elegido
+                        lc["relaciones"][clave_original] = vinculado
+                        if vinculado:
+                            p = st.session_state.precios_dict[vinculado]
+                            c = st.session_state.costos_dict[vinculado]
+                            st.caption(f"Costo: ${precio_numero_compra(c['costo_unitario'])}  ·  "
+                                f"Venta: ${precio_numero_compra(p['precio_unitario'])}  ·  "
+                                f"Unidad: {unidad_base_producto(vinculado, st.session_state.precios_dict)}")
+                        else:
+                            st.warning("Sin relación en el catálogo. Aparecerá en los nombres, "
+                                "pero no en la tabla de precios hasta seleccionarlo.")
+                        for item in registros:
+                            st.write("**Solicitado:** " + cantidad_compra_texto(item["cantidad"], item["unidad"]))
+                            st.dataframe(pd.DataFrame([{"Cliente": d["cliente"],
+                                "Cantidad": cantidad_compra_texto(d["cantidad"], item["unidad"])}
+                                for d in item["clientes"]]), use_container_width=True, hide_index=True)
+                if st.button("🗑️ Limpiar lista de compra", key="compra_limpiar"):
+                    st.session_state.pop("lista_compra", None)
+                    st.session_state.pop("compra_exportacion", None)
+                    st.rerun()
+                st.divider()
+                st.markdown("**📋 Copiar y pegar en Notas del iPhone**")
+                st.caption("Primer botón: nombres originales, uno por renglón. Segundo botón: tabla de dos "
+                    "columnas con costo < venta y unidad del producto vinculado, no de la cantidad pedida.")
+                html_copia, nombres_copia, texto_tabla_copia, faltantes_precio, numero_filas = tabla_para_pegar_notas(
+                    lc, st.session_state.precios_dict, st.session_state.costos_dict)
+                components.html(html_copia, height=min(850, max(180, numero_filas * 50 + 125)), scrolling=True)
+                if faltantes_precio:
+                    st.warning("Sin relación o precio válido en el catálogo activo: " + ", ".join(faltantes_precio) +
+                        ". Sí aparecen en la lista de nombres; no se inventaron importes.")
+                with st.expander("Copia manual si Safari bloquea los botones"):
+                    st.caption("Solo nombres originales:")
+                    st.code(nombres_copia, language="text", wrap_lines=True)
+                    st.caption("Tabla de dos columnas separadas por tabulaciones:")
+                    st.code(texto_tabla_copia, language="text", wrap_lines=False)
+                with st.expander("📋 Copiar lista completa con cantidades y clientes"):
+                    st.code(texto_checklist_compra(lc), language="text", wrap_lines=True)
+                filas = filas_exportar_compra(lc)
+                st.download_button("Descargar CSV", pd.DataFrame(filas).to_csv(index=False).encode("utf-8-sig"),
+                    "lista_compra.csv", "text/csv", key="compra_csv")
+                firma = repr((filas, lc["no_parseables"], lc["modalidad"]))
+                exportacion = st.session_state.get("compra_exportacion")
+                if exportacion and exportacion["firma"] != firma:
+                    st.session_state.pop("compra_exportacion", None)
+                    exportacion = None
+                if st.button("Preparar PDF e imágenes", key="compra_preparar"):
+                    paginas = generar_paginas_compra(lc)
+                    pdf, imagenes_zip = io.BytesIO(), io.BytesIO()
+                    paginas[0].save(pdf, format="PDF", resolution=150, save_all=True, append_images=paginas[1:])
+                    pngs = []
+                    with zipfile.ZipFile(imagenes_zip, "w", zipfile.ZIP_DEFLATED) as archivo:
+                        for i, pagina in enumerate(paginas, 1):
+                            buf = io.BytesIO()
+                            pagina.save(buf, format="PNG")
+                            pngs.append(buf.getvalue())
+                            archivo.writestr(f"lista_compra_{i}.png", buf.getvalue())
+                    exportacion = {"firma": firma, "pdf": pdf.getvalue(), "pngs": pngs, "zip": imagenes_zip.getvalue()}
+                    st.session_state["compra_exportacion"] = exportacion
+                if exportacion:
+                    d1, d2 = st.columns(2)
+                    d1.download_button("PDF para imprimir", exportacion["pdf"], "lista_compra.pdf",
+                        "application/pdf", key="compra_pdf")
+                    if len(exportacion["pngs"]) == 1:
+                        d2.download_button("Imagen para WhatsApp", exportacion["pngs"][0],
+                            "lista_compra.png", "image/png", key="compra_png")
                     else:
-                        st.warning("Sin relación en el catálogo. Aparecerá en los nombres, "
-                            "pero no en la tabla de precios hasta seleccionarlo.")
-                    for item in registros:
-                        st.write("**Solicitado:** " + cantidad_compra_texto(item["cantidad"], item["unidad"]))
-                        st.dataframe(pd.DataFrame([{"Cliente": d["cliente"],
-                            "Cantidad": cantidad_compra_texto(d["cantidad"], item["unidad"])}
-                            for d in item["clientes"]]), use_container_width=True, hide_index=True)
-            if st.button("🗑️ Limpiar lista de compra", key="compra_limpiar"):
-                st.session_state.pop("lista_compra", None)
-                st.session_state.pop("compra_exportacion", None)
-                st.rerun()
-            st.divider()
-            st.markdown("**📋 Copiar y pegar en Notas del iPhone**")
-            st.caption("Primer botón: nombres originales, uno por renglón. Segundo botón: tabla de dos "
-                "columnas con costo < venta y unidad del producto vinculado, no de la cantidad pedida.")
-            html_copia, nombres_copia, texto_tabla_copia, faltantes_precio, numero_filas = tabla_para_pegar_notas(
-                lc, st.session_state.precios_dict, st.session_state.costos_dict)
-            components.html(html_copia, height=min(850, max(180, numero_filas * 50 + 125)), scrolling=True)
-            if faltantes_precio:
-                st.warning("Sin relación o precio válido en el catálogo activo: " + ", ".join(faltantes_precio) +
-                    ". Sí aparecen en la lista de nombres; no se inventaron importes.")
-            with st.expander("Copia manual si Safari bloquea los botones"):
-                st.caption("Solo nombres originales:")
-                st.code(nombres_copia, language="text", wrap_lines=True)
-                st.caption("Tabla de dos columnas separadas por tabulaciones:")
-                st.code(texto_tabla_copia, language="text", wrap_lines=False)
-            with st.expander("📋 Copiar lista completa con cantidades y clientes"):
-                st.code(texto_checklist_compra(lc), language="text", wrap_lines=True)
-            filas = filas_exportar_compra(lc)
-            st.download_button("Descargar CSV", pd.DataFrame(filas).to_csv(index=False).encode("utf-8-sig"),
-                "lista_compra.csv", "text/csv", key="compra_csv")
-            firma = repr((filas, lc["no_parseables"], lc["modalidad"]))
-            exportacion = st.session_state.get("compra_exportacion")
-            if exportacion and exportacion["firma"] != firma:
-                st.session_state.pop("compra_exportacion", None)
-                exportacion = None
-            if st.button("Preparar PDF e imágenes", key="compra_preparar"):
-                paginas = generar_paginas_compra(lc)
-                pdf, imagenes_zip = io.BytesIO(), io.BytesIO()
-                paginas[0].save(pdf, format="PDF", resolution=150, save_all=True, append_images=paginas[1:])
-                pngs = []
-                with zipfile.ZipFile(imagenes_zip, "w", zipfile.ZIP_DEFLATED) as archivo:
-                    for i, pagina in enumerate(paginas, 1):
-                        buf = io.BytesIO()
-                        pagina.save(buf, format="PNG")
-                        pngs.append(buf.getvalue())
-                        archivo.writestr(f"lista_compra_{i}.png", buf.getvalue())
-                exportacion = {"firma": firma, "pdf": pdf.getvalue(), "pngs": pngs, "zip": imagenes_zip.getvalue()}
-                st.session_state["compra_exportacion"] = exportacion
-            if exportacion:
-                d1, d2 = st.columns(2)
-                d1.download_button("PDF para imprimir", exportacion["pdf"], "lista_compra.pdf",
-                    "application/pdf", key="compra_pdf")
-                if len(exportacion["pngs"]) == 1:
-                    d2.download_button("Imagen para WhatsApp", exportacion["pngs"][0],
-                        "lista_compra.png", "image/png", key="compra_png")
-                else:
-                    d2.download_button("Imágenes para WhatsApp (ZIP)", exportacion["zip"],
-                        "lista_compra_imagenes.zip", "application/zip", key="compra_zip")
-                st.caption("PDF en tamaño Carta. Incluye los nombres originales y el desglose por cliente.")
+                        d2.download_button("Imágenes para WhatsApp (ZIP)", exportacion["zip"],
+                            "lista_compra_imagenes.zip", "application/zip", key="compra_zip")
+                    st.caption("PDF en tamaño Carta. Incluye los nombres originales y el desglose por cliente.")
 
 
 # ============================
@@ -6686,304 +6702,307 @@ def generar_promocion_negocios(contacto_nombre, contacto_tel, marca="MINI SÚPER
 
 
 with tab_catalogo:
-    st.subheader("🛍️ Generar catálogo para clientes")
-    st.caption("Los precios y las unidades se toman de la hoja activa de Google Sheets. "
-               "Las filas por kg admiten 1/4, 1/2 o 1 kg; las filas por pieza o costal muestran su precio completo.")
-
-    with st.expander("Modelo para promocionarnos a restaurantes y negocios"):
-        marca_negocios = st.text_input("Nombre del negocio en la promoción", value="MINI SÚPER DOS V", max_chars=60)
-        contacto_negocios = st.selectbox("Contacto comercial", list(CONTACTOS), key="contacto_negocios")
-        st.caption("Modelo sin precios, con solicitud de cotización y entrega a coordinar. Puedes compartirlo junto con el catálogo sin precios.")
-        if st.button("Generar promoción para negocios"):
-            st.session_state["promocion_negocios"] = generar_promocion_negocios(
-                contacto_negocios, CONTACTOS[contacto_negocios], marca_negocios or "MINI SÚPER DOS V")
-        if "promocion_negocios" in st.session_state:
-            promo = st.session_state["promocion_negocios"]
-            st.image(promo, caption="Promoción para restaurantes y negocios", width=600)
-            png_promo, pdf_promo = io.BytesIO(), io.BytesIO()
-            promo.save(png_promo, format="PNG")
-            promo.save(pdf_promo, format="PDF", resolution=150)
-            a_promo, b_promo = st.columns(2)
-            a_promo.download_button("Descargar promoción PNG", png_promo.getvalue(), "promocion_negocios.png", "image/png")
-            b_promo.download_button("Descargar promoción PDF", pdf_promo.getvalue(), "promocion_negocios.pdf", "application/pdf")
-
-    if not st.session_state.precios_dict:
-        st.warning("⚠️ Carga primero la hoja seleccionada desde el panel lateral.")
+    if not catalogo_disponible:
+        st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
     else:
-        # ---- CONFIGURACIÓN GENERAL ----
-        st.markdown("### ⚙️ Configuración del catálogo")
-        col_c1, col_c2 = st.columns(2)
-        with col_c1:
-            cat_contacto = st.selectbox(
-                "Contacto que aparece en el catálogo",
-                list(CONTACTOS.keys()),
-                key="cat_contacto",
-            )
-        with col_c2:
-            es_negocios = st.session_state["catalogo_activo"] == "MAYOREO"
-            opciones_entrega = DIAS_SEMANA + (["Toda la semana", "Elegir varios días"] if es_negocios else [])
-            opcion_entrega = st.selectbox(
-                "Días de entrega" if es_negocios else "Día de entrega",
-                opciones_entrega, index=7 if es_negocios else 5, key="cat_dia_entrega")
-            if opcion_entrega == "Elegir varios días":
-                dias_elegidos = st.multiselect("Selecciona los días de entrega", DIAS_SEMANA,
-                    default=["Lunes", "Miércoles", "Viernes"], key="cat_dias_negocios")
-                dias_ordenados = [dia for dia in DIAS_SEMANA if dia in dias_elegidos]
-                dia_entrega_str = "Toda la semana" if len(dias_ordenados) == 7 else ", ".join(dias_ordenados)
-                if not dia_entrega_str:
-                    st.warning("Selecciona al menos un día de entrega.")
-            else:
-                dia_entrega_str = opcion_entrega
-        if es_negocios:
-            st.info(f"Envío: ${tarifa_envio_actual():,.2f}. Gratis en pedidos de más de 35 kg. "
-                    "Puedes cambiar la tarifa en el panel lateral.")
+        st.subheader("🛍️ Generar catálogo para clientes")
+        st.caption("Los precios y las unidades se toman de la hoja activa de Google Sheets. "
+                   "Las filas por kg admiten 1/4, 1/2 o 1 kg; las filas por pieza o costal muestran su precio completo.")
 
-        st.markdown("### 💬 Frase del catálogo")
-        st.caption("Elige una categoría para ver opciones de frase, o escribe la tuya.")
+        with st.expander("Modelo para promocionarnos a restaurantes y negocios"):
+            marca_negocios = st.text_input("Nombre del negocio en la promoción", value="MINI SÚPER DOS V", max_chars=60)
+            contacto_negocios = st.selectbox("Contacto comercial", list(CONTACTOS), key="contacto_negocios")
+            st.caption("Modelo sin precios, con solicitud de cotización y entrega a coordinar. Puedes compartirlo junto con el catálogo sin precios.")
+            if st.button("Generar promoción para negocios"):
+                st.session_state["promocion_negocios"] = generar_promocion_negocios(
+                    contacto_negocios, CONTACTOS[contacto_negocios], marca_negocios or "MINI SÚPER DOS V")
+            if "promocion_negocios" in st.session_state:
+                promo = st.session_state["promocion_negocios"]
+                st.image(promo, caption="Promoción para restaurantes y negocios", width=600)
+                png_promo, pdf_promo = io.BytesIO(), io.BytesIO()
+                promo.save(png_promo, format="PNG")
+                promo.save(pdf_promo, format="PDF", resolution=150)
+                a_promo, b_promo = st.columns(2)
+                a_promo.download_button("Descargar promoción PNG", png_promo.getvalue(), "promocion_negocios.png", "image/png")
+                b_promo.download_button("Descargar promoción PDF", pdf_promo.getvalue(), "promocion_negocios.pdf", "application/pdf")
 
-        # Opción de escribir frase propia
-        usar_propia = st.checkbox("✍️ Escribir mi propia frase", key="usar_frase_propia")
-        if usar_propia:
-            frase_seleccionada = st.text_input(
-                "Tu frase",
-                value="",
-                placeholder="ej: Sabor del mercado, directo a tu casa.",
-                key="frase_propia",
-            )
+        if not st.session_state.precios_dict:
+            st.warning("⚠️ Carga primero la hoja seleccionada desde el panel lateral.")
         else:
-            # Mostrar todas las categorías como expanders
-            frase_seleccionada = ""
-            categoria_elegida = st.session_state.get("cat_categoria_elegida", None)
-
-            for categoria, frases in FRASES_CATALOGO.items():
-                with st.expander(categoria, expanded=(categoria == categoria_elegida)):
-                    for i, fr in enumerate(frases):
-                        key_btn = f"frase_{categoria}_{i}"
-                        is_selected = (st.session_state.get("frase_actual", "") == fr)
-                        label = f"{'✅ ' if is_selected else ''}{fr}"
-                        if st.button(label, key=key_btn, use_container_width=True):
-                            st.session_state["frase_actual"] = fr
-                            st.session_state["cat_categoria_elegida"] = categoria
-                            st.rerun()
-
-            frase_seleccionada = st.session_state.get("frase_actual", "")
-            if frase_seleccionada:
-                st.success(f"Frase seleccionada: *{frase_seleccionada}*")
-            else:
-                st.info("Haz click en una frase para elegirla.")
-
-        # ---- SELECCIÓN DE PRODUCTOS ----
-        st.markdown("### 🥬 Productos a incluir")
-
-        # Inicializar lista de productos seleccionados (formato: dict con nombre -> unidad)
-        if "catalogo_seleccionados" not in st.session_state:
-            st.session_state.catalogo_seleccionados = {}
-
-        # Sincronizar la selección con el catálogo actual.
-        seleccionados = st.session_state.catalogo_seleccionados
-        precios = st.session_state.precios_dict
-
-        for producto in list(seleccionados):
-            if not producto_visible_catalogo(producto):
-                del seleccionados[producto]
-            else:
-                unidad = unidad_corregida_catalogo(producto, seleccionados[producto])
-                if unidad != seleccionados[producto]:
-                    seleccionados[producto] = unidad
-                    st.session_state.pop(f"sel_unit_{producto}", None)
-        if st.session_state.get("catalogo_revision_rubros") != 7:
-            st.session_state.pop("catalogo_generado", None)
-            st.session_state["catalogo_revision_rubros"] = 7
-
-        faltantes = [
-            producto
-            for producto in seleccionados
-            if producto not in precios
-            or "precio_venta_kg" not in precios[producto]
-        ]
-
-        if faltantes:
-            for producto in faltantes:
-                del seleccionados[producto]
-
-            st.warning(
-                "Se quitaron de la selección productos sin precio "
-                "en el catálogo actual: "
-                + ", ".join(faltantes)
-                + ". Revisa sus nombres y precios antes de agregarlos."
-            )
-        # Toggle URL de fotos (preparado pero apagado)
-        st.checkbox(
-            "🖼️ Incluir foto del producto desde URL (próximamente)",
-            value=False,
-            disabled=True,
-            key="usar_fotos_url",
-        )
-
-        productos_ordenados = sorted(p for p in precios if producto_visible_catalogo(p))
-
-        # ---- Botones de selección masiva ----
-        col_b1, col_b2, col_b3 = st.columns([1.5, 1.5, 1])
-        with col_b1:
-            if st.button("✅ Seleccionar TODO el catálogo", use_container_width=True, type="primary"):
-                # Llenar el dict respetando el tipo y unidad por default de cada producto
-                nuevo_sel = {}
-                for prod in productos_ordenados:
-                    nuevo_sel[prod] = unidad_default_producto(prod)
-                st.session_state.catalogo_seleccionados = nuevo_sel
-                st.rerun()
-        with col_b2:
-            if st.button("❌ Deseleccionar todos", use_container_width=True):
-                st.session_state.catalogo_seleccionados = {}
-                st.rerun()
-        with col_b3:
-            st.metric(
-                "Seleccionados",
-                f"{len(st.session_state.catalogo_seleccionados)} / {len(productos_ordenados)}"
-            )
-
-        # ---- Buscador ----
-        st.markdown("**🔎 Buscar y agregar producto**")
-        col_busq, col_unidad = st.columns([3, 1])
-        with col_busq:
-            # Filtrar productos ya seleccionados
-            disponibles = [p for p in productos_ordenados if p not in st.session_state.catalogo_seleccionados]
-            opciones_busqueda = [""] + disponibles
-            producto_a_agregar = st.selectbox(
-                "Escribe para buscar...",
-                opciones_busqueda,
-                format_func=lambda x: (
-                    f"{(emoji_para_producto(x) + ' ') if emoji_para_producto(x) else ''}{nombre_visible_catalogo(x).title()} (${st.session_state.precios_dict[x]['precio_unitario']:.2f}/{unidad_base_producto(x, st.session_state.precios_dict)})"
-                    if x else "Selecciona un producto..."
-                ),
-                key="busqueda_producto",
-                label_visibility="collapsed",
-            )
-        with col_unidad:
-            unidad_nueva = "1 kg"
-            if producto_a_agregar:
-                opciones_unidad = opciones_unidad_catalogo(producto_a_agregar)
-                predeterminada = unidad_corregida_catalogo(
-                    producto_a_agregar, unidad_default_producto(producto_a_agregar))
-                indice = opciones_unidad.index(predeterminada) if predeterminada in opciones_unidad else 0
-                unidad_nueva = st.selectbox("Unidad de venta", opciones_unidad, index=indice,
-                    format_func=lambda u: "pz" if u == "1 pz" else u,
-                    key=f"unidad_nueva_{producto_a_agregar}")
-
-        if producto_a_agregar and unidad_nueva in ("1 pz", "1 costal"):
-            precio_pieza = precio_unidad_catalogo(
-                st.session_state.precios_dict[producto_a_agregar]["precio_venta_kg"], unidad_nueva)
-            st.caption(f"${precio_pieza:,.2f} por {unidad_nueva.replace('1 ', '')}. Se utiliza el precio de la hoja para esta presentación.")
-
-        if producto_a_agregar:
-            if st.button(f"➕ Agregar {nombre_visible_catalogo(producto_a_agregar).title()}", use_container_width=True):
-                st.session_state.catalogo_seleccionados[producto_a_agregar] = unidad_nueva
-                st.rerun()
-
-        # ---- Lista compacta de seleccionados ----
-        if st.session_state.catalogo_seleccionados:
-            st.markdown(f"**🛒 Productos en el catálogo ({len(st.session_state.catalogo_seleccionados)})**")
-
-            seleccionados_ordenados = sorted(st.session_state.catalogo_seleccionados.keys())
-
-            for prod in seleccionados_ordenados:
-                precio_kg = st.session_state.precios_dict[prod]["precio_venta_kg"]
-                unidad_actual = st.session_state.catalogo_seleccionados[prod]
-                precio_final = precio_unidad_catalogo(precio_kg, unidad_actual)
-
-                col_n, col_u, col_p, col_x = st.columns([3, 1.5, 1.5, 0.5])
-                with col_n:
-                    em = emoji_para_producto(prod)
-                    st.write(f"{em + ' ' if em else ''}{nombre_visible_catalogo(prod).title()}")
-                with col_u:
-                    opciones_unidad = opciones_unidad_catalogo(prod)
-                    idx = opciones_unidad.index(unidad_actual) if unidad_actual in opciones_unidad else 0
-                    nueva_u = st.selectbox("Unidad de venta", opciones_unidad, index=idx,
-                        format_func=lambda u: "pz" if u == "1 pz" else u,
-                        key=f"sel_unit_{prod}", label_visibility="collapsed")
-                    if nueva_u != unidad_actual:
-                        st.session_state.catalogo_seleccionados[prod] = nueva_u
-                        st.rerun()
-                with col_p:
-                    sufijo = (" / pz" if unidad_actual == "1 pz" else
-                              " / costal" if unidad_actual == "1 costal" else "")
-                    st.write(f"**${precio_final:,.2f}{sufijo}**")
-                with col_x:
-                    if st.button("🗑️", key=f"del_{prod}", help="Quitar del catálogo"):
-                        del st.session_state.catalogo_seleccionados[prod]
-                        st.rerun()
-        else:
-            st.info("Aún no has agregado productos. Usa el buscador arriba o el botón 'Seleccionar TODO'.")
-
-        # ---- GENERAR CATÁLOGO ----
-        st.markdown("### 📤 Generar catálogo")
-        productos_incluidos = []
-        for prod in sorted(st.session_state.catalogo_seleccionados.keys()):
-            unidad = st.session_state.catalogo_seleccionados[prod]
-            unidad = unidad_corregida_catalogo(prod, unidad)
-            precio_kg = st.session_state.precios_dict[prod]["precio_venta_kg"]
-            precio_final = precio_unidad_catalogo(precio_kg, unidad)
-            productos_incluidos.append({
-                "nombre": nombre_visible_catalogo(prod),
-                "clave_catalogo": prod,
-                "unidad": unidad,
-                "precio": precio_final,
-                "emoji": emoji_para_producto(prod),
-                "categoria": categorizar_producto(prod)[0],
-            })
-
-        pendientes_cat = [p["nombre"] for p in productos_incluidos if not p.get("categoria")]
-        if not productos_incluidos:
-            st.warning("Selecciona al menos un producto.")
-        elif pendientes_cat:
-            st.warning("Confirma la categoría de estos productos antes de generar: " + ", ".join(pendientes_cat))
-            st.caption("Comparte estos nombres en el chat para dejar su rubro incorporado. Ningún producto se publicará como Otros.")
-        elif not frase_seleccionada:
-            st.warning("Elige o escribe una frase para el catálogo.")
-        else:
-            st.success(f"Listo para generar con {len(productos_incluidos)} productos.")
-
-            if st.button("🎨 Generar catálogo", type="primary", use_container_width=True):
-                with st.spinner("Generando versiones con precios y sin precios..."):
+            # ---- CONFIGURACIÓN GENERAL ----
+            st.markdown("### ⚙️ Configuración del catálogo")
+            col_c1, col_c2 = st.columns(2)
+            with col_c1:
+                cat_contacto = st.selectbox(
+                    "Contacto que aparece en el catálogo",
+                    list(CONTACTOS.keys()),
+                    key="cat_contacto",
+                )
+            with col_c2:
+                es_negocios = st.session_state["catalogo_activo"] == "MAYOREO"
+                opciones_entrega = DIAS_SEMANA + (["Toda la semana", "Elegir varios días"] if es_negocios else [])
+                opcion_entrega = st.selectbox(
+                    "Días de entrega" if es_negocios else "Día de entrega",
+                    opciones_entrega, index=7 if es_negocios else 5, key="cat_dia_entrega")
+                if opcion_entrega == "Elegir varios días":
+                    dias_elegidos = st.multiselect("Selecciona los días de entrega", DIAS_SEMANA,
+                        default=["Lunes", "Miércoles", "Viernes"], key="cat_dias_negocios")
+                    dias_ordenados = [dia for dia in DIAS_SEMANA if dia in dias_elegidos]
+                    dia_entrega_str = "Toda la semana" if len(dias_ordenados) == 7 else ", ".join(dias_ordenados)
                     if not dia_entrega_str:
-                        st.error("Selecciona al menos un día de entrega antes de generar el catálogo.")
-                        st.stop()
-                    versiones = {}
-                    imprimibles = {}
-                    for con_precios in (True, False):
-                        versiones[con_precios] = generar_catalogo_imagen(productos_incluidos,
-                            cat_contacto, CONTACTOS[cat_contacto], dia_entrega_str,
-                            frase_seleccionada, ancho=900, mostrar_precios=con_precios,
-                            tarifa_envio=tarifa_envio_actual(), es_negocios=es_negocios)
-                        imprimibles[con_precios] = generar_catalogo_impresion(productos_incluidos,
-                            cat_contacto, CONTACTOS[cat_contacto], dia_entrega_str,
-                            mostrar_precios=con_precios, frase=frase_seleccionada,
-                            tarifa_envio=tarifa_envio_actual(), es_negocios=es_negocios)
-                    st.session_state["catalogo_generado"] = {"versiones": versiones, "imprimibles": imprimibles,
-                        "dia": dia_entrega_str.lower().replace(", ", "_").replace(" ", "_"),
-                        "fecha": datetime.now(pytz.timezone(ZONA_HORARIA)).strftime("%Y%m%d")}
+                        st.warning("Selecciona al menos un día de entrega.")
+                else:
+                    dia_entrega_str = opcion_entrega
+            if es_negocios:
+                st.info(f"Envío: ${tarifa_envio_actual():,.2f}. Gratis en pedidos de más de 35 kg. "
+                        "Puedes cambiar la tarifa en el panel lateral.")
 
-            resultado_catalogo = st.session_state.get("catalogo_generado")
-            if isinstance(resultado_catalogo, dict) and "versiones" in resultado_catalogo:
-                ver_precios = st.radio("Vista previa", ["Con precios", "Sin precios"], horizontal=True) == "Con precios"
-                st.image(resultado_catalogo["versiones"][ver_precios][0], caption="Catálogo", use_container_width=True)
-                st.caption("Las descargas corresponden al último catálogo generado. Genera de nuevo después de cambiar productos, categorías, contacto, días de entrega o tarifa de envío.")
-                for con_precios, etiqueta in [(True, "con precios"), (False, "sin precios")]:
-                    imagenes = resultado_catalogo["versiones"][con_precios]
-                    base = f"catalogo_{etiqueta.replace(' ', '_')}_{resultado_catalogo['dia']}_{resultado_catalogo['fecha']}"
-                    col_png, col_pdf, col_imprimir = st.columns(3)
-                    buf_png, buf_pdf = io.BytesIO(), io.BytesIO()
-                    imagenes[0].save(buf_png, format="PNG")
-                    imagenes[0].save(buf_pdf, format="PDF", resolution=100, save_all=True, append_images=imagenes[1:])
-                    col_png.download_button(f"Descargar PNG {etiqueta}", buf_png.getvalue(), base + ".png", "image/png")
-                    col_pdf.download_button(f"Descargar PDF {etiqueta}", buf_pdf.getvalue(), base + ".pdf", "application/pdf")
-                    if "imprimibles" in resultado_catalogo:
-                        col_imprimir.download_button(f"PDF carta para imprimir {etiqueta}",
-                            resultado_catalogo["imprimibles"][con_precios], base + "_imprimir_carta.pdf", "application/pdf")
-                st.caption("Para imprimir: papel Carta, orientación vertical, tamaño real (100%). El PDF deja márgenes de 1.27 cm y distribuye los productos sin cortar filas.")
-                if st.button("Limpiar catálogo generado"):
-                    del st.session_state["catalogo_generado"]
+            st.markdown("### 💬 Frase del catálogo")
+            st.caption("Elige una categoría para ver opciones de frase, o escribe la tuya.")
+
+            # Opción de escribir frase propia
+            usar_propia = st.checkbox("✍️ Escribir mi propia frase", key="usar_frase_propia")
+            if usar_propia:
+                frase_seleccionada = st.text_input(
+                    "Tu frase",
+                    value="",
+                    placeholder="ej: Sabor del mercado, directo a tu casa.",
+                    key="frase_propia",
+                )
+            else:
+                # Mostrar todas las categorías como expanders
+                frase_seleccionada = ""
+                categoria_elegida = st.session_state.get("cat_categoria_elegida", None)
+
+                for categoria, frases in FRASES_CATALOGO.items():
+                    with st.expander(categoria, expanded=(categoria == categoria_elegida)):
+                        for i, fr in enumerate(frases):
+                            key_btn = f"frase_{categoria}_{i}"
+                            is_selected = (st.session_state.get("frase_actual", "") == fr)
+                            label = f"{'✅ ' if is_selected else ''}{fr}"
+                            if st.button(label, key=key_btn, use_container_width=True):
+                                st.session_state["frase_actual"] = fr
+                                st.session_state["cat_categoria_elegida"] = categoria
+                                st.rerun()
+
+                frase_seleccionada = st.session_state.get("frase_actual", "")
+                if frase_seleccionada:
+                    st.success(f"Frase seleccionada: *{frase_seleccionada}*")
+                else:
+                    st.info("Haz click en una frase para elegirla.")
+
+            # ---- SELECCIÓN DE PRODUCTOS ----
+            st.markdown("### 🥬 Productos a incluir")
+
+            # Inicializar lista de productos seleccionados (formato: dict con nombre -> unidad)
+            if "catalogo_seleccionados" not in st.session_state:
+                st.session_state.catalogo_seleccionados = {}
+
+            # Sincronizar la selección con el catálogo actual.
+            seleccionados = st.session_state.catalogo_seleccionados
+            precios = st.session_state.precios_dict
+
+            for producto in list(seleccionados):
+                if not producto_visible_catalogo(producto):
+                    del seleccionados[producto]
+                else:
+                    unidad = unidad_corregida_catalogo(producto, seleccionados[producto])
+                    if unidad != seleccionados[producto]:
+                        seleccionados[producto] = unidad
+                        st.session_state.pop(f"sel_unit_{producto}", None)
+            if st.session_state.get("catalogo_revision_rubros") != 7:
+                st.session_state.pop("catalogo_generado", None)
+                st.session_state["catalogo_revision_rubros"] = 7
+
+            faltantes = [
+                producto
+                for producto in seleccionados
+                if producto not in precios
+                or "precio_venta_kg" not in precios[producto]
+            ]
+
+            if faltantes:
+                for producto in faltantes:
+                    del seleccionados[producto]
+
+                st.warning(
+                    "Se quitaron de la selección productos sin precio "
+                    "en el catálogo actual: "
+                    + ", ".join(faltantes)
+                    + ". Revisa sus nombres y precios antes de agregarlos."
+                )
+            # Toggle URL de fotos (preparado pero apagado)
+            st.checkbox(
+                "🖼️ Incluir foto del producto desde URL (próximamente)",
+                value=False,
+                disabled=True,
+                key="usar_fotos_url",
+            )
+
+            productos_ordenados = sorted(p for p in precios if producto_visible_catalogo(p))
+
+            # ---- Botones de selección masiva ----
+            col_b1, col_b2, col_b3 = st.columns([1.5, 1.5, 1])
+            with col_b1:
+                if st.button("✅ Seleccionar TODO el catálogo", use_container_width=True, type="primary"):
+                    # Llenar el dict respetando el tipo y unidad por default de cada producto
+                    nuevo_sel = {}
+                    for prod in productos_ordenados:
+                        nuevo_sel[prod] = unidad_default_producto(prod)
+                    st.session_state.catalogo_seleccionados = nuevo_sel
                     st.rerun()
+            with col_b2:
+                if st.button("❌ Deseleccionar todos", use_container_width=True):
+                    st.session_state.catalogo_seleccionados = {}
+                    st.rerun()
+            with col_b3:
+                st.metric(
+                    "Seleccionados",
+                    f"{len(st.session_state.catalogo_seleccionados)} / {len(productos_ordenados)}"
+                )
+
+            # ---- Buscador ----
+            st.markdown("**🔎 Buscar y agregar producto**")
+            col_busq, col_unidad = st.columns([3, 1])
+            with col_busq:
+                # Filtrar productos ya seleccionados
+                disponibles = [p for p in productos_ordenados if p not in st.session_state.catalogo_seleccionados]
+                opciones_busqueda = [""] + disponibles
+                producto_a_agregar = st.selectbox(
+                    "Escribe para buscar...",
+                    opciones_busqueda,
+                    format_func=lambda x: (
+                        f"{(emoji_para_producto(x) + ' ') if emoji_para_producto(x) else ''}{nombre_visible_catalogo(x).title()} (${st.session_state.precios_dict[x]['precio_unitario']:.2f}/{unidad_base_producto(x, st.session_state.precios_dict)})"
+                        if x else "Selecciona un producto..."
+                    ),
+                    key="busqueda_producto",
+                    label_visibility="collapsed",
+                )
+            with col_unidad:
+                unidad_nueva = "1 kg"
+                if producto_a_agregar:
+                    opciones_unidad = opciones_unidad_catalogo(producto_a_agregar)
+                    predeterminada = unidad_corregida_catalogo(
+                        producto_a_agregar, unidad_default_producto(producto_a_agregar))
+                    indice = opciones_unidad.index(predeterminada) if predeterminada in opciones_unidad else 0
+                    unidad_nueva = st.selectbox("Unidad de venta", opciones_unidad, index=indice,
+                        format_func=lambda u: "pz" if u == "1 pz" else u,
+                        key=f"unidad_nueva_{producto_a_agregar}")
+
+            if producto_a_agregar and unidad_nueva in ("1 pz", "1 costal"):
+                precio_pieza = precio_unidad_catalogo(
+                    st.session_state.precios_dict[producto_a_agregar]["precio_venta_kg"], unidad_nueva)
+                st.caption(f"${precio_pieza:,.2f} por {unidad_nueva.replace('1 ', '')}. Se utiliza el precio de la hoja para esta presentación.")
+
+            if producto_a_agregar:
+                if st.button(f"➕ Agregar {nombre_visible_catalogo(producto_a_agregar).title()}", use_container_width=True):
+                    st.session_state.catalogo_seleccionados[producto_a_agregar] = unidad_nueva
+                    st.rerun()
+
+            # ---- Lista compacta de seleccionados ----
+            if st.session_state.catalogo_seleccionados:
+                st.markdown(f"**🛒 Productos en el catálogo ({len(st.session_state.catalogo_seleccionados)})**")
+
+                seleccionados_ordenados = sorted(st.session_state.catalogo_seleccionados.keys())
+
+                for prod in seleccionados_ordenados:
+                    precio_kg = st.session_state.precios_dict[prod]["precio_venta_kg"]
+                    unidad_actual = st.session_state.catalogo_seleccionados[prod]
+                    precio_final = precio_unidad_catalogo(precio_kg, unidad_actual)
+
+                    col_n, col_u, col_p, col_x = st.columns([3, 1.5, 1.5, 0.5])
+                    with col_n:
+                        em = emoji_para_producto(prod)
+                        st.write(f"{em + ' ' if em else ''}{nombre_visible_catalogo(prod).title()}")
+                    with col_u:
+                        opciones_unidad = opciones_unidad_catalogo(prod)
+                        idx = opciones_unidad.index(unidad_actual) if unidad_actual in opciones_unidad else 0
+                        nueva_u = st.selectbox("Unidad de venta", opciones_unidad, index=idx,
+                            format_func=lambda u: "pz" if u == "1 pz" else u,
+                            key=f"sel_unit_{prod}", label_visibility="collapsed")
+                        if nueva_u != unidad_actual:
+                            st.session_state.catalogo_seleccionados[prod] = nueva_u
+                            st.rerun()
+                    with col_p:
+                        sufijo = (" / pz" if unidad_actual == "1 pz" else
+                                  " / costal" if unidad_actual == "1 costal" else "")
+                        st.write(f"**${precio_final:,.2f}{sufijo}**")
+                    with col_x:
+                        if st.button("🗑️", key=f"del_{prod}", help="Quitar del catálogo"):
+                            del st.session_state.catalogo_seleccionados[prod]
+                            st.rerun()
+            else:
+                st.info("Aún no has agregado productos. Usa el buscador arriba o el botón 'Seleccionar TODO'.")
+
+            # ---- GENERAR CATÁLOGO ----
+            st.markdown("### 📤 Generar catálogo")
+            productos_incluidos = []
+            for prod in sorted(st.session_state.catalogo_seleccionados.keys()):
+                unidad = st.session_state.catalogo_seleccionados[prod]
+                unidad = unidad_corregida_catalogo(prod, unidad)
+                precio_kg = st.session_state.precios_dict[prod]["precio_venta_kg"]
+                precio_final = precio_unidad_catalogo(precio_kg, unidad)
+                productos_incluidos.append({
+                    "nombre": nombre_visible_catalogo(prod),
+                    "clave_catalogo": prod,
+                    "unidad": unidad,
+                    "precio": precio_final,
+                    "emoji": emoji_para_producto(prod),
+                    "categoria": categorizar_producto(prod)[0],
+                })
+
+            pendientes_cat = [p["nombre"] for p in productos_incluidos if not p.get("categoria")]
+            if not productos_incluidos:
+                st.warning("Selecciona al menos un producto.")
+            elif pendientes_cat:
+                st.warning("Confirma la categoría de estos productos antes de generar: " + ", ".join(pendientes_cat))
+                st.caption("Comparte estos nombres en el chat para dejar su rubro incorporado. Ningún producto se publicará como Otros.")
+            elif not frase_seleccionada:
+                st.warning("Elige o escribe una frase para el catálogo.")
+            else:
+                st.success(f"Listo para generar con {len(productos_incluidos)} productos.")
+
+                if st.button("🎨 Generar catálogo", type="primary", use_container_width=True):
+                    with st.spinner("Generando versiones con precios y sin precios..."):
+                        if not dia_entrega_str:
+                            st.error("Selecciona al menos un día de entrega antes de generar el catálogo.")
+                            st.stop()
+                        versiones = {}
+                        imprimibles = {}
+                        for con_precios in (True, False):
+                            versiones[con_precios] = generar_catalogo_imagen(productos_incluidos,
+                                cat_contacto, CONTACTOS[cat_contacto], dia_entrega_str,
+                                frase_seleccionada, ancho=900, mostrar_precios=con_precios,
+                                tarifa_envio=tarifa_envio_actual(), es_negocios=es_negocios)
+                            imprimibles[con_precios] = generar_catalogo_impresion(productos_incluidos,
+                                cat_contacto, CONTACTOS[cat_contacto], dia_entrega_str,
+                                mostrar_precios=con_precios, frase=frase_seleccionada,
+                                tarifa_envio=tarifa_envio_actual(), es_negocios=es_negocios)
+                        st.session_state["catalogo_generado"] = {"versiones": versiones, "imprimibles": imprimibles,
+                            "dia": dia_entrega_str.lower().replace(", ", "_").replace(" ", "_"),
+                            "fecha": datetime.now(pytz.timezone(ZONA_HORARIA)).strftime("%Y%m%d")}
+
+                resultado_catalogo = st.session_state.get("catalogo_generado")
+                if isinstance(resultado_catalogo, dict) and "versiones" in resultado_catalogo:
+                    ver_precios = st.radio("Vista previa", ["Con precios", "Sin precios"], horizontal=True) == "Con precios"
+                    st.image(resultado_catalogo["versiones"][ver_precios][0], caption="Catálogo", use_container_width=True)
+                    st.caption("Las descargas corresponden al último catálogo generado. Genera de nuevo después de cambiar productos, categorías, contacto, días de entrega o tarifa de envío.")
+                    for con_precios, etiqueta in [(True, "con precios"), (False, "sin precios")]:
+                        imagenes = resultado_catalogo["versiones"][con_precios]
+                        base = f"catalogo_{etiqueta.replace(' ', '_')}_{resultado_catalogo['dia']}_{resultado_catalogo['fecha']}"
+                        col_png, col_pdf, col_imprimir = st.columns(3)
+                        buf_png, buf_pdf = io.BytesIO(), io.BytesIO()
+                        imagenes[0].save(buf_png, format="PNG")
+                        imagenes[0].save(buf_pdf, format="PDF", resolution=100, save_all=True, append_images=imagenes[1:])
+                        col_png.download_button(f"Descargar PNG {etiqueta}", buf_png.getvalue(), base + ".png", "image/png")
+                        col_pdf.download_button(f"Descargar PDF {etiqueta}", buf_pdf.getvalue(), base + ".pdf", "application/pdf")
+                        if "imprimibles" in resultado_catalogo:
+                            col_imprimir.download_button(f"PDF carta para imprimir {etiqueta}",
+                                resultado_catalogo["imprimibles"][con_precios], base + "_imprimir_carta.pdf", "application/pdf")
+                    st.caption("Para imprimir: papel Carta, orientación vertical, tamaño real (100%). El PDF deja márgenes de 1.27 cm y distribuye los productos sin cortar filas.")
+                    if st.button("Limpiar catálogo generado"):
+                        del st.session_state["catalogo_generado"]
+                        st.rerun()
 
 
 # ============================================================
@@ -7503,7 +7522,7 @@ def _sat_limpiar_cache_control():
 with tab_sat:
     st.subheader("🧾 Facturación SAT")
     st.caption('Las claves y unidades fiscales se guardan en Google Sheets, pestaña "Sat". '
-               'A = Producto, B = Clave SAT y C = Unidad. No se almacenan certificados en la app.')
+               'A = Producto, B = Clave SAT, C = Unidad y F = Opción SAT (selección automática del agente). No se almacenan certificados en la app.')
 
     # El panel vive FUERA de la selección del ticket: puede abrirse desde
     # el teléfono, otra pestaña o después de un reinicio de sesión Streamlit.
