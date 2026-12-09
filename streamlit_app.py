@@ -2630,7 +2630,8 @@ st.caption(f"Lista activa: {st.session_state['catalogo_activo']} · "
     f"Hoja: {CATALOGOS[st.session_state['catalogo_activo']]['hoja']}")
 
 catalogo_disponible = (st.session_state.get("catalogo_cargado") == st.session_state["catalogo_activo"]
-                      and bool(st.session_state.precios_dict))
+                      and bool(st.session_state.precios_dict)
+                      and set(st.session_state.precios_dict) == set(st.session_state.costos_dict))
 
 tab_pegar, tab_factura, tab_modificar, tab_resumen, tab_analisis, tab_mayoreo, tab_catalogo, tab_sat = st.tabs(
     ["Tickets sin factura", "Factura", "✏️ Modificar", "📊 Resumen y Descarga",
@@ -3196,6 +3197,31 @@ def resolver_clave_catalogo(nombre, catalogo_keys):
     return coincidencias[0] if len(coincidencias) == 1 else None
 
 
+
+EQUIVALENCIAS_CATALOGO = [['limon xxx', 'limon normal', 'limon', 'limones', 'limon verde'], ['cebolla blanca', 'cebolla', 'cebollas', 'cebollas blancas'], ['papa blanca', 'papa', 'papas', 'papas blancas', 'papa grande', 'papas grandes'], ['zanahoria normal', 'zanahoria', 'zanahorias'], ['espinacas', 'espinaca'], ['fresas', 'fresa', 'strawberry', 'strawberries'], ['champinones seleccionados', 'champinon', 'champinones', 'champiñón', 'champiñones'], ['nopal cambray', 'nopal baby', 'nopales baby', 'nopalito', 'nopalitos'], ['nopal', 'nopales', 'nopal grande', 'nopales grandes'], ['jitomate', 'jitomates', 'jitomate guaje', 'jitomates guaje', 'jito', 'jitos', 'jitomate saladet'], ['poblano grande', 'chile poblano grande', 'poblanos grandes'], ['poblano mediano', 'chile poblano mediano', 'poblanos medianos'], ['chile habanero', 'habanero', 'habaneros'], ['chile serrano', 'serrano', 'serranos'], ['lechuga larga', 'lechugas largas'], ['lechuga romana', 'lechugas romanas'], ['brote de betabel domo', 'brote de betabel', 'brotes de betabel', 'domo brote de betabel'], ['frambuesa', 'frambuesas', 'domo frambuesa', 'domo de frambuesa'], ['mora azul', 'blue berry', 'blueberry', 'blueberries', 'blue berries', 'domo blue berry', 'domo blueberry', 'domo mora azul'], ['zarzamora', 'zarzamoras', 'domo zarzamora', 'domo de zarzamora'], ['pimiento mixto', 'pimiento morron naranja', 'pimiento morron amarillo', 'pimiento morron verde', 'pimiento morron rojo', 'chile morron naranja', 'chile morron amarillo', 'chile morron verde', 'chile morron rojo', 'pimiento naranja', 'pimiento amarillo', 'pimiento verde', 'pimiento rojo', 'morron naranja', 'morron amarillo', 'morron verde', 'morron rojo', 'pimiento morron'], ['calabaza', 'calabazas', 'calabaza italiana', 'calabazas italianas'], ['platano tabasco', 'platano', 'platanos', 'penca de platano'], ['uva', 'uvas', 'uva verde', 'uvas verdes', 'bolsita de uvas'], ['germen de alfalfa', 'germen', 'germen alfalfa'], ['rabano', 'rabanos', 'rabano sin rabo', 'rabanos sin rabo'], ['papaya', 'papaya mini', 'papaya chica', 'papaya pequena'], ['ajo italiano', 'ajos italianos'], ['ajo mexicano', 'ajos mexicanos'], ['limon eureka', 'limon amarillo', 'limones amarillos'], ['limon sin semilla', 'limones sin semilla'], ['manzana amarilla', 'manzanas amarillas', 'manzana golden', 'golden'], ['manzana gala', 'manzanas gala'], ['manzana verde', 'manzanas verdes'], ['manzana roja', 'manzanas rojas'], ['pepino', 'pepinos'], ['chayote', 'chayotes'], ['betabel', 'betabeles'], ['elote', 'elotes'], ['grano de elote', 'granos de elote'], ['cebollin', 'cebollines'], ['cebolla morada', 'cebollas moradas'], ['cebolla cambray sin rabo', 'cebollas cambray sin rabo'], ['cebolla cambray mediana', 'cebollas cambray medianas'], ['arandano deshidratado', 'arandanos deshidratados', 'arandano seco', 'arandanos secos'], ['uva pasa nacional', 'uvas pasas nacionales', 'uva pasa', 'pasas'], ['almendra fileteada', 'almendras fileteadas'], ['nuez quebrada', 'nueces quebradas'], ['nuez entera', 'nueces enteras'], ['nuez pedazo', 'nuez en pedazos'], ['chile guajillo 1ra', 'chile guajillo', 'guajillo'], ['chile ancho', 'ancho'], ['chile pasilla', 'pasilla'], ['aguacate jumbo', 'aguacates jumbo'], ['aguacate extra', 'aguacates extra'], ['romero limpio', 'romero'], ['huevo', 'huevos', 'huevo san juan', 'cono de huevo', 'conos de huevo', 'como huevo san juan', 'carton de huevo'], ['queso oaxaca', 'oaxaca', 'queso oaxaca'], ['queso panela', 'panela', 'queso panela los volcanes'], ['garrafon e pura', 'garrafones e pura', 'garrafon epura', 'garrafones epura'], ['pan bimbo blanco', 'pan blanco bimbo'], ['pechuga de pavo', 'pechuga pavo'], ['tocino ahumado', 'tocino'], ['churros', 'churritos', 'churros chipotle de amaranto'], ['pepita verde tostada', 'pepitas verdes tostadas'], ['platano macho despejado', 'platanos macho despejados'], ['platano macho en rama', 'platanos macho en rama'], ['papa cambray', 'papas cambray'], ['papa cambray roja', 'papas cambray rojas'], ['zanahoria lena', 'zanahorias lena'], ['epazote verde', 'epazote verde fresco'], ['epazote morado', 'epazote morado fresco'], ['frijol negro', 'frijoles negros'], ['frijol flor de mayo', 'frijoles flor de mayo']]
+
+def equivalencia_catalogo(descripcion, catalogo_keys):
+    desc = normalizar_producto(descripcion).strip(" .,:;")
+    exacto = resolver_clave_catalogo(desc, catalogo_keys)
+    if exacto:
+        return exacto
+    if "morron" in desc or desc.startswith("pimiento "):
+        for color in ("rojo", "verde", "amarillo", "naranja"):
+            if color in desc.split():
+                for variante in (f"pimiento morron {color}", f"chile morron {color}", f"pimiento {color}", f"morron {color}"):
+                    clave = resolver_clave_catalogo(variante, catalogo_keys)
+                    if clave:
+                        return clave
+        if any(color in desc.split() for color in ("rojo", "verde", "amarillo", "naranja")):
+            return resolver_clave_catalogo("pimiento mixto", catalogo_keys)
+    for grupo in EQUIVALENCIAS_CATALOGO:
+        if desc in grupo:
+            for variante in grupo:
+                clave = resolver_clave_catalogo(variante, catalogo_keys)
+                if clave:
+                    return clave
+    return None
+
 def detectar_alias(descripcion):
     """Devuelve el destino más específico, exista o no en el catálogo."""
     desc = normalizar_producto(descripcion)
@@ -3233,6 +3259,10 @@ def buscar_match_catalogo(descripcion, catalogo_keys, umbral=0.7):
     exacto = resolver_clave_catalogo(descripcion, catalogo_keys)
     if exacto:
         return exacto
+
+    equivalente = equivalencia_catalogo(descripcion, catalogo_keys)
+    if equivalente:
+        return equivalente
 
     # 3. Alias común a PRECIOS, DOS V y NEGOCIOS, usado por ambos tickets.
     destino_alias = detectar_alias(descripcion)
@@ -5072,7 +5102,10 @@ def nombre_producto_compra(descripcion, catalogo_keys):
     exacto = resolver_clave_catalogo(limpio, catalogo_keys)
     if exacto:
         return exacto
-    destino = detectar_alias(limpio)
+    equivalente = equivalencia_catalogo(limpio, catalogo_keys)
+    if equivalente:
+        return equivalente
+    destino = next((v for k, v in ALIASES_PRODUCTOS.items() if normalizar_producto(k) == limpio), None)
     if destino:
         resuelto = resolver_clave_catalogo(destino, catalogo_keys)
         if resuelto:
@@ -5108,13 +5141,19 @@ def parsear_linea_compra(linea, catalogo_keys=None, conservar_original=False):
     # Conservar, en cambio, "Zanahoria (500 g)" cuando esa es la única medida.
     sin_anotacion = PATRON_ANOTACION_PARENTESIS_COMPRA.sub("", s)
     if (PATRON_CANTIDAD_INTERMEDIA_COMPRA.search(sin_anotacion)
-            or re.match(rf"^{_PATRON_NUMERO_COMPRA}(?!\w)", sin_anotacion)):
+            or re.match(rf"^{_PATRON_NUMERO_COMPRA}(?!\w)", sin_anotacion)
+            or re.search(r"\s\d+$", sin_anotacion)):
         s = sin_anotacion
     else:
         s = re.sub(
             rf"\(\s*({_PATRON_NUMERO_COMPRA})\s*({_PATRON_UNIDADES_FINALES_COMPRA})\s*\)$",
             r"\1 \2", s, flags=re.I)
     s = re.sub(r"\$\s*[\d.,]+", "", s)
+    s = re.sub(r"\b(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b", "", s, flags=re.I)
+    s = re.sub(r"^una?\s+", "1 ", s, flags=re.I)
+    s = re.sub(r"(?i)\bcomo huevo\b", "cono de huevo", s)
+    s = re.sub(r"(?<=\d)\./(?=\d)", "/", s)
+    s = re.sub(r"(?<=\d)\\(?=\d)", "/", s)
     s = "".join(c for c in s if c.isalnum() or c.isspace() or c in "/.,()-")
     s = " ".join(s.split())
 
@@ -5136,6 +5175,10 @@ def parsear_linea_compra(linea, catalogo_keys=None, conservar_original=False):
         # "Cebollín 1 mjo 300gr", donde 300gr es una anotación de capacidad.
         encontrados = list(PATRON_CANTIDAD_INTERMEDIA_COMPRA.finditer(s))
         if not encontrados:
+            final = re.fullmatch(r"(.+?)\s+(\d+(?:[.,]\d+)?)", s)
+            if final:
+                nombre_final, cantidad_final = final.groups()
+                return parsear_linea_compra(f"{cantidad_final} {nombre_final}", catalogo_keys, conservar_original)
             return None
         match = encontrados[0]
         numero = match.group("cantidad")
@@ -5221,7 +5264,7 @@ def construir_lista_compra(texto, catalogo_keys, modalidad):
             tiene_vineta = False
         resultado = parsear_linea_compra(linea, catalogo_keys, conservar_original=True)
         if resultado is None:
-            if not tiene_vineta and not re.search(r"\d", linea):
+            if not tiene_vineta and (not re.search(r"\d", linea) or re.fullmatch(r"[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}", linea.strip("* "), re.I)):
                 encabezado = re.sub(r"^(?:cliente|pedido)\s*:\s*", "", linea, flags=re.I)
                 cliente = encabezado.strip(" #*:_ \t") or "Sin cliente indicado"
             else:
@@ -5237,15 +5280,8 @@ def construir_lista_compra(texto, catalogo_keys, modalidad):
             # palabra exacta del catálogo antes de una coincidencia aproximada.
             # Así "Cebollín" no se confunde con "Cebolla" cuando existe
             # "Cebollín fresco" en la hoja activa.
-            original_norm = normalizar_producto(nombre_original)
-            candidatos_prefijo = [k for k in catalogo_keys
-                if normalizar_producto(k).split()[0] == original_norm]
-            preferido = candidatos_prefijo[0] if len(candidatos_prefijo) == 1 else None
-            sugerido = (resolver_clave_catalogo(nombre_original, catalogo_keys)
-                or resolver_clave_catalogo(nombre_interpretado, catalogo_keys)
-                or preferido
-                or buscar_match_catalogo(nombre_original, catalogo_keys)
-                or buscar_match_catalogo(nombre_interpretado, catalogo_keys))
+            sugerido = (equivalencia_catalogo(nombre_original, catalogo_keys)
+                or resolver_clave_catalogo(nombre_interpretado, catalogo_keys))
             relaciones[clave_nombre] = sugerido if sugerido in catalogo_keys else None
         clave = (clave_nombre, unidad)
         item = grupos.setdefault(clave, {"producto": nombre_original, "nombre_original": nombre_original,
@@ -5263,7 +5299,7 @@ def construir_lista_compra(texto, catalogo_keys, modalidad):
         item["clientes"] = [{"cliente": c["cliente"], "cantidad": float(c["cantidad"])}
             for c in item["clientes"].values()]
         items.append(item)
-    return {"version": 3, "modalidad": modalidad, "texto": texto,
+    return {"version": 4, "modalidad": modalidad, "texto": texto,
             "items": items, "relaciones": relaciones, "no_parseables": pendientes}
 
 
@@ -5521,6 +5557,10 @@ with tab_mayoreo:
         st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
     else:
         st.subheader("🛒 Lista de compra")
+        modalidad_compra = st.session_state["catalogo_cargado"]
+        precios_compra = st.session_state["precios_dict"]
+        costos_compra = st.session_state["costos_dict"]
+        st.caption(f"Fuente exclusiva de costos, venta y unidades: {modalidad_compra} · hoja {CATALOGOS[modalidad_compra]['hoja']} cargada en el panel lateral.")
         st.caption("Pega pedidos por cliente. Las cantidades pueden aparecer al inicio o al final. "
             "El nombre original se conserva y se relaciona por separado con el catálogo del ticket.")
         ejemplo = """Laura
@@ -5549,11 +5589,11 @@ Macry
                 st.warning("Pega al menos un pedido.")
             else:
                 st.session_state["lista_compra"] = construir_lista_compra(texto_compra,
-                    list(st.session_state.precios_dict), st.session_state["catalogo_activo"])
+                    list(precios_compra), modalidad_compra)
                 st.session_state["compra_revision"] = st.session_state.get("compra_revision", 0) + 1
                 st.session_state.pop("compra_exportacion", None)
         lc = st.session_state.get("lista_compra")
-        if lc and lc.get("version") != 3:
+        if lc and (lc.get("version") != 4 or lc.get("modalidad") != st.session_state.get("catalogo_cargado")):
             st.info("Vuelve a calcular la lista para activar la relación con el catálogo y conservar los nombres originales.")
         elif lc:
             if texto_compra != lc["texto"]:
@@ -5576,8 +5616,8 @@ Macry
                 for item in items:
                     por_producto.setdefault(item["clave_nombre"], []).append(item)
                 opciones_catalogo = ["(Sin relacionar)"] + sorted(
-                    nombre for nombre in st.session_state.precios_dict
-                    if nombre in st.session_state.costos_dict)
+                    nombre for nombre in precios_compra
+                    if nombre in costos_compra)
                 for indice, (clave_original, registros) in enumerate(por_producto.items()):
                     original = registros[0]["producto"]
                     resumen = " + ".join(cantidad_compra_texto(i["cantidad"], i["unidad"]) for i in registros)
@@ -5591,11 +5631,11 @@ Macry
                         vinculado = None if elegido == "(Sin relacionar)" else elegido
                         lc["relaciones"][clave_original] = vinculado
                         if vinculado:
-                            p = st.session_state.precios_dict[vinculado]
-                            c = st.session_state.costos_dict[vinculado]
+                            p = precios_compra[vinculado]
+                            c = costos_compra[vinculado]
                             st.caption(f"Costo: ${precio_numero_compra(c['costo_unitario'])}  ·  "
                                 f"Venta: ${precio_numero_compra(p['precio_unitario'])}  ·  "
-                                f"Unidad: {unidad_base_producto(vinculado, st.session_state.precios_dict)}")
+                                f"Unidad: {unidad_base_producto(vinculado, precios_compra)}")
                         else:
                             st.warning("Sin relación en el catálogo. Aparecerá en los nombres, "
                                 "pero no en la tabla de precios hasta seleccionarlo.")
@@ -5613,7 +5653,7 @@ Macry
                 st.caption("Primer botón: nombres originales, uno por renglón. Segundo botón: tabla de dos "
                     "columnas con costo < venta y unidad del producto vinculado, no de la cantidad pedida.")
                 html_copia, nombres_copia, texto_tabla_copia, faltantes_precio, numero_filas = tabla_para_pegar_notas(
-                    lc, st.session_state.precios_dict, st.session_state.costos_dict)
+                    lc, precios_compra, costos_compra)
                 components.html(html_copia, height=min(850, max(180, numero_filas * 50 + 125)), scrolling=True)
                 if faltantes_precio:
                     st.warning("Sin relación o precio válido en el catálogo activo: " + ", ".join(faltantes_precio) +
@@ -5626,6 +5666,12 @@ Macry
                 with st.expander("📋 Copiar lista completa con cantidades y clientes"):
                     st.code(texto_checklist_compra(lc), language="text", wrap_lines=True)
                 filas = filas_exportar_compra(lc)
+                for fila in filas:
+                    clave = fila["Producto en catálogo"]
+                    fila["Hoja de precios"] = CATALOGOS[modalidad_compra]["hoja"]
+                    fila["Costo unitario"] = costos_compra[clave]["costo_unitario"] if clave in costos_compra else ""
+                    fila["Precio de venta unitario"] = precios_compra[clave]["precio_unitario"] if clave in precios_compra else ""
+                    fila["Unidad de tarifa"] = unidad_base_producto(clave, precios_compra) if clave in precios_compra else ""
                 st.download_button("Descargar CSV", pd.DataFrame(filas).to_csv(index=False).encode("utf-8-sig"),
                     "lista_compra.csv", "text/csv", key="compra_csv")
                 firma = repr((filas, lc["no_parseables"], lc["modalidad"]))
