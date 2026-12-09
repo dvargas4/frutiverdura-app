@@ -2633,9 +2633,9 @@ catalogo_disponible = (st.session_state.get("catalogo_cargado") == st.session_st
                       and bool(st.session_state.precios_dict)
                       and set(st.session_state.precios_dict) == set(st.session_state.costos_dict))
 
-tab_pegar, tab_factura, tab_modificar, tab_resumen, tab_analisis, tab_mayoreo, tab_catalogo, tab_sat = st.tabs(
+tab_pegar, tab_factura, tab_modificar, tab_resumen, tab_analisis, tab_mayoreo, tab_catalogo, tab_sat, tab_costos_masivos = st.tabs(
     ["Tickets sin factura", "Factura", "✏️ Modificar", "📊 Resumen y Descarga",
-     "📈 Análisis de clientes", "🛒 Lista de compra", "🛍️ Catálogo", "🧾 Facturación SAT"]
+     "📈 Análisis de clientes", "🛒 Lista de compra", "🛍️ Catálogo", "🧾 Facturación SAT", "💲 Actualizar costos"]
 )
 
 
@@ -3199,6 +3199,14 @@ def resolver_clave_catalogo(nombre, catalogo_keys):
 
 
 EQUIVALENCIAS_CATALOGO = [['limon xxx', 'limon normal', 'limon', 'limones', 'limon verde'], ['cebolla blanca', 'cebolla', 'cebollas', 'cebollas blancas'], ['papa blanca', 'papa', 'papas', 'papas blancas', 'papa grande', 'papas grandes'], ['zanahoria normal', 'zanahoria', 'zanahorias'], ['espinacas', 'espinaca'], ['fresas', 'fresa', 'strawberry', 'strawberries'], ['champinones seleccionados', 'champinon', 'champinones', 'champiñón', 'champiñones'], ['nopal cambray', 'nopal baby', 'nopales baby', 'nopalito', 'nopalitos'], ['nopal', 'nopales', 'nopal grande', 'nopales grandes'], ['jitomate', 'jitomates', 'jitomate guaje', 'jitomates guaje', 'jito', 'jitos', 'jitomate saladet'], ['poblano grande', 'chile poblano grande', 'poblanos grandes'], ['poblano mediano', 'chile poblano mediano', 'poblanos medianos'], ['chile habanero', 'habanero', 'habaneros'], ['chile serrano', 'serrano', 'serranos'], ['lechuga larga', 'lechugas largas'], ['lechuga romana', 'lechugas romanas'], ['brote de betabel domo', 'brote de betabel', 'brotes de betabel', 'domo brote de betabel'], ['frambuesa', 'frambuesas', 'domo frambuesa', 'domo de frambuesa'], ['mora azul', 'blue berry', 'blueberry', 'blueberries', 'blue berries', 'domo blue berry', 'domo blueberry', 'domo mora azul'], ['zarzamora', 'zarzamoras', 'domo zarzamora', 'domo de zarzamora'], ['pimiento mixto', 'pimiento morron naranja', 'pimiento morron amarillo', 'pimiento morron verde', 'pimiento morron rojo', 'chile morron naranja', 'chile morron amarillo', 'chile morron verde', 'chile morron rojo', 'pimiento naranja', 'pimiento amarillo', 'pimiento verde', 'pimiento rojo', 'morron naranja', 'morron amarillo', 'morron verde', 'morron rojo', 'pimiento morron'], ['calabaza', 'calabazas', 'calabaza italiana', 'calabazas italianas'], ['platano tabasco', 'platano', 'platanos', 'penca de platano'], ['uva', 'uvas', 'uva verde', 'uvas verdes', 'bolsita de uvas'], ['germen de alfalfa', 'germen', 'germen alfalfa'], ['rabano', 'rabanos', 'rabano sin rabo', 'rabanos sin rabo'], ['papaya', 'papaya mini', 'papaya chica', 'papaya pequena'], ['ajo italiano', 'ajos italianos'], ['ajo mexicano', 'ajos mexicanos'], ['limon eureka', 'limon amarillo', 'limones amarillos'], ['limon sin semilla', 'limones sin semilla'], ['manzana amarilla', 'manzanas amarillas', 'manzana golden', 'golden'], ['manzana gala', 'manzanas gala'], ['manzana verde', 'manzanas verdes'], ['manzana roja', 'manzanas rojas'], ['pepino', 'pepinos'], ['chayote', 'chayotes'], ['betabel', 'betabeles'], ['elote', 'elotes'], ['grano de elote', 'granos de elote'], ['cebollin', 'cebollines'], ['cebolla morada', 'cebollas moradas'], ['cebolla cambray sin rabo', 'cebollas cambray sin rabo'], ['cebolla cambray mediana', 'cebollas cambray medianas'], ['arandano deshidratado', 'arandanos deshidratados', 'arandano seco', 'arandanos secos'], ['uva pasa nacional', 'uvas pasas nacionales', 'uva pasa', 'pasas'], ['almendra fileteada', 'almendras fileteadas'], ['nuez quebrada', 'nueces quebradas'], ['nuez entera', 'nueces enteras'], ['nuez pedazo', 'nuez en pedazos'], ['chile guajillo 1ra', 'chile guajillo', 'guajillo'], ['chile ancho', 'ancho'], ['chile pasilla', 'pasilla'], ['aguacate jumbo', 'aguacates jumbo'], ['aguacate extra', 'aguacates extra'], ['romero limpio', 'romero'], ['huevo', 'huevos', 'huevo san juan', 'cono de huevo', 'conos de huevo', 'como huevo san juan', 'carton de huevo'], ['queso oaxaca', 'oaxaca', 'queso oaxaca'], ['queso panela', 'panela', 'queso panela los volcanes'], ['garrafon e pura', 'garrafones e pura', 'garrafon epura', 'garrafones epura'], ['pan bimbo blanco', 'pan blanco bimbo'], ['pechuga de pavo', 'pechuga pavo'], ['tocino ahumado', 'tocino'], ['churros', 'churritos', 'churros chipotle de amaranto'], ['pepita verde tostada', 'pepitas verdes tostadas'], ['platano macho despejado', 'platanos macho despejados'], ['platano macho en rama', 'platanos macho en rama'], ['papa cambray', 'papas cambray'], ['papa cambray roja', 'papas cambray rojas'], ['zanahoria lena', 'zanahorias lena'], ['epazote verde', 'epazote verde fresco'], ['epazote morado', 'epazote morado fresco'], ['frijol negro', 'frijoles negros'], ['frijol flor de mayo', 'frijoles flor de mayo']]
+
+EQUIVALENCIAS_CATALOGO.extend([
+    ['tomate', 'tomate verde', 'tomates verdes'],
+    ['brote de betabel domo', 'brote betabel', 'domo brote betabel', 'brote betabel domo'],
+    ['brocoli', 'brocolis'], ['apio', 'apios'], ['poro', 'poros'],
+    ['portobello', 'portobellos'], ['ejote', 'ejotes'], ['berros', 'berro'],
+    ['albahaca', 'albahaca fresca'], ['camote', 'camotes'],
+])
 
 def equivalencia_catalogo(descripcion, catalogo_keys):
     desc = normalizar_producto(descripcion).strip(" .,:;")
@@ -8116,3 +8124,162 @@ with tab_sat:
                                "Revisa importe, impuestos y receptor antes de autorizar el CFDI.")
                 except (ValueError, ArithmeticError) as exc:
                     st.error(str(exc))
+
+
+# Actualización masiva de costos a partir de la tabla de compras.
+COLUMNAS_COSTOS_MASIVOS = {'MENUDEO': ('D', 'E'), 'MAYOREO': ('C', 'D')}
+
+
+def parsear_tabla_costos(texto, claves):
+    """Acepta tablas de Notes, Markdown, TSV y listas con importes $ y unidades."""
+    filas, errores, vistos = [], [], set()
+    importe = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
+    unidad = r'(?:kg|kilos?|pz|pzas?|piezas?|costales?|domos?)'
+    for linea in texto.splitlines():
+        for celda in re.split(r'\t|\|', linea):
+            celda = re.sub(r'[^\w\s$.,<>/+-]', ' ', celda).strip(' *- ')
+            if not celda or re.fullmatch(r'[-: ]+', celda):
+                continue
+            if normalizar_producto(celda) in ('ahora kg', 'kg', 'producto', 'costo', 'productos', 'producto costo', 'lista de compras'):
+                continue
+            izquierda = celda.partition('<')[0].strip()
+            m = re.search(r'\$\s*'+importe, izquierda)
+            if m:
+                nombre = izquierda[:m.start()].strip()
+                resto = izquierda[m.start():]
+                matches = list(re.finditer(r'\$\s*('+importe+r')\s*('+unidad+r')?', resto, re.I))
+                sobrante = resto
+                for x in reversed(matches):
+                    sobrante = sobrante[:x.start()] + sobrante[x.end():]
+                if sobrante.strip(' /,;'):
+                    errores.append(celda); continue
+                valores = [(float(x.group(1).replace(',', '')), (x.group(2) or '').lower()) for x in matches]
+            else:
+                m = re.fullmatch(r'(.+?)\s+('+importe+r')\s*('+unidad+r')?', izquierda, re.I)
+                if not m:
+                    errores.append(celda); continue
+                nombre = m.group(1).strip()
+                valores = [(float(m.group(2).replace(',', '')), (m.group(3) or '').lower())]
+            if not nombre:
+                errores.append(celda); continue
+            firma = (normalizar_producto(nombre), tuple(valores))
+            if firma in vistos:
+                continue
+            vistos.add(firma)
+            # No elegir variedades por similitud cuando se van a sobrescribir costos.
+            producto = equivalencia_catalogo(nombre, claves)
+            filas.append({'original': nombre, 'producto': producto, 'costo': valores[0][0], 'alternativas': valores})
+    return filas, errores
+
+
+def escribir_costos_masivos(modalidad, cambios):
+    if modalidad not in COLUMNAS_COSTOS_MASIVOS or any(st.session_state.get(k) != modalidad for k in ('catalogo_activo', 'catalogo_cargado', 'selector_catalogo')):
+        raise ValueError('El catálogo activo cambió o no está habilitado.')
+    if not cambios or len({p for p, c in cambios}) != len(cambios):
+        raise ValueError('Selecciona productos únicos antes de guardar.')
+    conf = CATALOGOS[modalidad]
+    ws = _abrir_spreadsheet().worksheet(conf['hoja'])
+    valores = ws.get_all_values(value_render_option='UNFORMATTED_VALUE')
+    col_g, col_c = COLUMNAS_COSTOS_MASIVOS[modalidad]
+    operaciones = []
+    for producto, costo in cambios:
+        if producto not in st.session_state['costos_dict']:
+            raise ValueError(f'{producto}: no pertenece al catálogo cargado.')
+        costo = limpiar_valor(costo)
+        filas = [i for i, fila in enumerate(valores[1:], 2) if len(fila) > conf['producto'] and str(fila[conf['producto']]).strip().lower() == producto]
+        if len(filas) != 1:
+            raise ValueError(f'{producto}: no se encontró una fila única en Sheets.')
+        i = filas[0]
+        operaciones.append({'range': f'{col_g}{i}:{col_c}{i}', 'values': [[1000, costo]]})
+    ws.batch_update(operaciones, value_input_option='RAW')
+    # No volver a escribir si falla únicamente la lectura posterior.
+    try:
+        precios, costos = cargar_catalogo_gsheets(modalidad)
+    except Exception as exc:
+        st.session_state['catalogo_cargado'] = None
+        st.session_state['precios_dict'] = {}
+        st.session_state['costos_dict'] = {}
+        return f'Escritura confirmada; no se pudo recargar el catálogo: {exc}. Recarga manualmente, no repitas el guardado.'
+    st.session_state['precios_dict'] = precios
+    st.session_state['costos_dict'] = costos
+    for clave in ('preview_pedidos', 'factura_preview_pedidos', 'catalogo_generado', 'compra_exportacion'):
+        st.session_state.pop(clave, None)
+    st.session_state['pegar_reset_count'] = st.session_state.get('pegar_reset_count', 0) + 1
+    st.session_state['factura_reset_count'] = st.session_state.get('factura_reset_count', 0) + 1
+    return None
+
+
+def panel_costos_masivos():
+    st.subheader('Actualizar costos desde tabla')
+    modalidad = st.session_state.get('catalogo_cargado')
+    if not catalogo_disponible:
+        st.info('Carga el catálogo desde el panel lateral.')
+        return
+    if modalidad not in COLUMNAS_COSTOS_MASIVOS:
+        st.info('Disponible para MENUDEO y MAYOREO. DOS V no tiene columnas autorizadas para esta operación.')
+        return
+    hoja = CATALOGOS[modalidad]['hoja']
+    cg, cc = COLUMNAS_COSTOS_MASIVOS[modalidad]
+    st.caption(f'Hoja exclusiva: {hoja}. {cg}: 1000 siempre; {cc}: costo capturado. No se escribe el precio de venta ni la unidad.')
+    if st.session_state.get('costos_masivos_aviso'):
+        st.success(st.session_state.pop('costos_masivos_aviso'))
+    texto = st.text_area('Pega la tabla de costos editada', placeholder='Apio $20 pz\tPapa $22\nPapaya $25kg $32pz\nJitomate $49', key='costos_masivos_texto')
+    claves = sorted(st.session_state['precios_dict'])
+    if st.button('Detectar productos y revisar costos', key='costos_masivos_detectar'):
+        filas, errores = parsear_tabla_costos(texto, claves)
+        st.session_state['costos_masivos_preview'] = (modalidad, texto, filas, errores)
+        st.session_state['costos_masivos_rev'] = st.session_state.get('costos_masivos_rev', 0) + 1
+    preview = st.session_state.get('costos_masivos_preview')
+    if not preview or preview[:2] != (modalidad, texto):
+        return
+    _, _, filas, errores = preview
+    if errores:
+        st.warning('Sin costo o formato no reconocido (no se actualizarán): ' + ' | '.join(errores))
+    if not filas:
+        st.info('No se detectaron filas válidas.')
+        return
+    rev = st.session_state['costos_masivos_rev']
+    cambios, vista, pendientes = [], [], False
+    opciones = ['(sin seleccionar)', '(omitir)'] + claves
+    for i, fila in enumerate(filas):
+        a,b,c,d = st.columns([2,3,1,2])
+        a.write(fila['original'])
+        producto = b.selectbox('Producto detectado', opciones, index=opciones.index(fila['producto']) if fila['producto'] in claves else 0, key=f'cm_{rev}_{i}_prod')
+        c.write('1000 g')
+        alternativas = fila.get('alternativas', [(fila['costo'], '')])
+        if len(alternativas) > 1:
+            elegido = d.selectbox('Elige el costo indicado', [None] + list(range(len(alternativas))), format_func=lambda j: 'Elegir kg o pieza' if j is None else f'${alternativas[j][0]:g} {alternativas[j][1]}', key=f'cm_{rev}_{i}_alt')
+            if elegido is None and producto != '(omitir)':
+                pendientes = True
+            inicial = alternativas[elegido or 0][0]
+        else:
+            elegido = 0
+            inicial = alternativas[0][0]
+        costo = d.number_input('Costo nuevo ($)', min_value=0.0, value=inicial, step=0.5, format='%.2f', key=f'cm_{rev}_{i}_costo_{elegido}')
+        if producto == '(sin seleccionar)':
+            pendientes = True
+        elif producto != '(omitir)':
+            cambios.append((producto, costo))
+            vista.append({'Producto': producto, 'Gramos': 1000, 'Unidad comercial': unidad_base_producto(producto, st.session_state['precios_dict']), 'Costo actual': st.session_state['costos_dict'][producto]['costo_unitario'], 'Costo nuevo': costo})
+    if vista:
+        st.dataframe(pd.DataFrame(vista), hide_index=True, use_container_width=True)
+    duplicados = len({p for p,c in cambios}) != len(cambios)
+    if duplicados:
+        st.error('Hay productos repetidos. Omite o corrige las filas duplicadas.')
+    confirmar = st.checkbox(f'Confirmo los costos para {hoja}', key=f'cm_{rev}_confirmar')
+    if st.button(f'Guardar costos en {hoja}', type='primary', disabled=not confirmar or pendientes or duplicados or not cambios, key=f'cm_{rev}_guardar'):
+        try:
+            aviso = escribir_costos_masivos(modalidad, cambios)
+        except Exception as exc:
+            st.error(f'No se pudo confirmar la escritura: {exc}. Revisa Sheets antes de reintentar.')
+        else:
+            st.session_state.pop('costos_masivos_preview', None)
+            if aviso:
+                st.warning(aviso)
+            else:
+                st.session_state['costos_masivos_aviso'] = f'{len(cambios)} costos guardados en {hoja}. Catálogo recargado.'
+                st.rerun()
+
+
+with tab_costos_masivos:
+    panel_costos_masivos()
