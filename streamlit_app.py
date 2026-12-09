@@ -8135,8 +8135,34 @@ def parsear_tabla_costos(texto, claves):
     filas, errores, vistos = [], [], set()
     importe = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
     unidad = r'(?:kg|kilos?|pz|pzas?|piezas?|costales?|domos?)'
+    # Notes puede entregar TSV, espacios de alineación o espacios simples.
+    # Separar después de un importe completo cuando empieza otro nombre,
+    # sin separar dos importes alternativos del mismo producto ($25kg $32pz).
+    import unicodedata
+    texto = unicodedata.normalize('NFKC', texto)
+    patron_importe = re.compile(r'\$\s*'+importe+r'(?:[ \t]*'+unidad+r'\b)?', re.I)
+    def separar_linea(linea):
+        for bloque in re.split(r'\t|\|', linea):
+            # Eliminar emojis antes de localizar los límites.
+            bloque = re.sub(r'[^\w\s$.,<>/+-]', ' ', bloque)
+            cortes = [0]
+            for m in patron_importe.finditer(bloque):
+                resto = bloque[m.end():]
+                if re.match(r'\s+[^\W\d_]', resto) and not re.match(r'\s+(?:'+unidad+r')\b', resto, re.I):
+                    cortes.append(m.end())
+            cortes.append(len(bloque))
+            for a,b in zip(cortes,cortes[1:]):
+                parte = bloque[a:b].strip()
+                # Una celda sin precio a la izquierda de otra con precio.
+                if '$' in parte:
+                    prefijo = parte.split('$', 1)[0]
+                    hueco = re.search(r' {2,}(?=[^\W\d_])', prefijo)
+                    if hueco:
+                        yield parte[:hueco.start()]
+                        parte = parte[hueco.end():]
+                yield parte
     for linea in texto.splitlines():
-        for celda in re.split(r'\t|\|', linea):
+        for celda in separar_linea(linea):
             celda = re.sub(r'[^\w\s$.,<>/+-]', ' ', celda).strip(' *- ')
             if not celda or re.fullmatch(r'[-: ]+', celda):
                 continue
@@ -8223,7 +8249,7 @@ def panel_costos_masivos():
     st.caption(f'Hoja exclusiva: {hoja}. {cg}: 1000 siempre; {cc}: costo capturado. No se escribe el precio de venta ni la unidad.')
     if st.session_state.get('costos_masivos_aviso'):
         st.success(st.session_state.pop('costos_masivos_aviso'))
-    texto = st.text_area('Pega la tabla de costos editada', placeholder='Apio $20 pz\tPapa $22\nPapaya $25kg $32pz\nJitomate $49', key='costos_masivos_texto')
+    texto = st.text_area('Pega la tabla de costos editada', placeholder='Apio $20 pz\tPapa $22\nPapaya $25kg $32pz\nJitomate $49', height=280, key='costos_masivos_texto')
     claves = sorted(st.session_state['precios_dict'])
     if st.button('Detectar productos y revisar costos', key='costos_masivos_detectar'):
         filas, errores = parsear_tabla_costos(texto, claves)
