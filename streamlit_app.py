@@ -318,11 +318,11 @@ def recargar_catalogo_activo():
 HEADERS_TICKETS = [
     "fecha", "cliente", "contacto", "telefono", "lleva_envio", "num_productos",
     "subtotal_costo", "subtotal_venta", "costo_envio", "descuento",
-    "total_final", "utilidad",
+    "total_final", "utilidad", "id_ticket",
 ]
 HEADERS_PRODUCTOS = [
     "fecha", "cliente", "contacto", "producto", "gramos", "costo", "venta",
-    "unidad", "cantidad", "peso_equivalente_g", "precio_unitario",
+    "unidad", "cantidad", "peso_equivalente_g", "precio_unitario", "id_ticket", "id_linea",
 ]
 # Gastos: bitácora independiente. NO se mezcla con tickets/productos ni
 # afecta utilidad, análisis de clientes ni resultados. Es solo un registro
@@ -543,6 +543,8 @@ def _asegurar_encabezados_historico(ws, headers):
     faltantes = [c for c in headers if c not in primera_fila]
     if faltantes:
         from gspread.utils import rowcol_to_a1
+        if ws.col_count < len(primera_fila) + len(faltantes):
+            ws.add_cols(len(primera_fila) + len(faltantes) - ws.col_count)
         pos = len(primera_fila) + 1
         ws.update(range_name=rowcol_to_a1(1, pos), values=[faltantes])
         primera_fila.extend(faltantes)
@@ -558,26 +560,66 @@ def _obtener_o_crear_pestaña(spreadsheet, nombre, headers):
     """Devuelve la pestaña; si no existe la crea con los headers indicados."""
     try:
         ws = spreadsheet.worksheet(nombre)
-    except Exception:
+    except __import__("gspread").exceptions.WorksheetNotFound:
         ws = spreadsheet.add_worksheet(title=nombre, rows=1000, cols=len(headers))
         ws.append_row(headers)
     return ws
 
 
+def _filas_historico_pendientes(ws, columnas, headers, esperadas, clave):
+    """Lectura directa, sin caché: verifica identidad, valores y duplicados."""
+    from math import isclose
+    filas = ws.get_all_values(value_render_option="UNFORMATTED_VALUE")
+    if not filas or filas[0] != columnas:
+        raise RuntimeError(f"Cambió la estructura de {ws.title}; no se puede verificar.")
+    idx = columnas.index(clave)
+    esperadas_por_id = {f[headers.index(clave)]: f for f in esperadas}
+    if len(esperadas_por_id) != len(esperadas):
+        raise RuntimeError("Identificadores repetidos en los pedidos locales.")
+    vistas = {}
+    for fila in filas[1:]:
+        identificador = fila[idx] if len(fila) > idx else ""
+        if identificador in esperadas_por_id:
+            if identificador in vistas:
+                raise RuntimeError(f"Duplicado detectado en {ws.title}: {identificador}.")
+            vistas[identificador] = fila
+    pendientes = []
+    def iguales(a, b):
+        if isinstance(b, (int, float)):
+            try:
+                return isclose(float(a), float(b), rel_tol=0, abs_tol=0.0000001)
+            except (TypeError, ValueError):
+                return False
+        return str(a) == str(b)
+    for identificador, esperada in esperadas_por_id.items():
+        if identificador not in vistas:
+            pendientes.append(_ordenar_fila_historico(columnas, headers, esperada))
+            continue
+        real = vistas[identificador]
+        for header, valor in zip(headers, esperada):
+            i = columnas.index(header)
+            if not iguales(real[i] if i < len(real) else "", valor):
+                raise RuntimeError(f"Registro existente distinto en {ws.title} ({identificador}, {header}). No se duplicó ni sobrescribió.")
+    # Detecta líneas sobrantes de un ticket conocido (por ejemplo, si se editó).
+    if clave == "id_linea":
+        ids_ticket = {f[headers.index("id_ticket")] for f in esperadas}
+        j = columnas.index("id_ticket")
+        for fila in filas[1:]:
+            if len(fila) > j and fila[j] in ids_ticket and (len(fila) <= idx or fila[idx] not in esperadas_por_id):
+                raise RuntimeError(f"Línea adicional inesperada en {ws.title}. Revisa el ticket antes de continuar.")
+    return pendientes
+
+
 def guardar_pedidos_en_historico(pedidos):
-    """Apenda los pedidos al histórico en Google Sheets.
-    Si el pedido tiene 'fecha_custom', se usa esa fecha. Si no, usa la fecha actual.
-    Devuelve (tickets_guardados, productos_guardados) o (None, error_msg)."""
+    """Escritura atómica en ambas hojas y comprobación posterior sin caché."""
     if not pedidos:
         return 0, 0
-
     try:
         ss = _abrir_spreadsheet()
         ws_tickets = _obtener_o_crear_pestaña(ss, "HISTORICO_TICKETS", HEADERS_TICKETS)
         ws_productos = _obtener_o_crear_pestaña(ss, "HISTORICO_PRODUCTOS", HEADERS_PRODUCTOS)
         cols_tickets = _asegurar_encabezados_historico(ws_tickets, HEADERS_TICKETS)
         cols_productos = _asegurar_encabezados_historico(ws_productos, HEADERS_PRODUCTOS)
-
         fecha_ahora = datetime.now(pytz.timezone(ZONA_HORARIA)).strftime("%Y-%m-%d %H:%M")
 
         filas_tickets = []
@@ -585,7 +627,8 @@ def guardar_pedidos_en_historico(pedidos):
 
         for p in pedidos:
             # Si el pedido fue marcado con fecha pasada, usar esa. Si no, usar ahora.
-            fecha_p = p.get("fecha_custom", fecha_ahora)
+            fecha_p = p.setdefault("_historico_fecha", p.get("fecha_custom") or fecha_ahora)
+            id_ticket = p.setdefault("_historico_id", uuid4().hex)
 
             filas_tickets.append([
                 fecha_p,
@@ -599,10 +642,10 @@ def guardar_pedidos_en_historico(pedidos):
                 round(p["costo_envio"], 2),
                 round(p.get("descuento", 0.0), 2),
                 round(p["nuevo_total"], 2),
-                round(p["utilidad"], 2),
+                round(p["utilidad"], 2), id_ticket,
             ])
 
-            for linea in p["productos"]:
+            for numero, linea in enumerate(p["productos"], 1):
                 nombre, gramos, costo, venta = linea
                 unidad = unidad_visual_linea(linea)
                 cantidad = cantidad_linea(linea)
@@ -612,13 +655,35 @@ def guardar_pedidos_en_historico(pedidos):
                     round(gramos, 4), round(costo, 2), round(venta, 2),
                     unidad, cantidad, round(gramos, 4),
                     round(venta / cantidad_tarifa, 4) if cantidad_tarifa else 0,
+                    id_ticket, f"{id_ticket}:{numero}",
                 ])
 
-        if filas_tickets:
-            ws_tickets.append_rows([_ordenar_fila_historico(cols_tickets, HEADERS_TICKETS, f) for f in filas_tickets], value_input_option="RAW")
-        if filas_productos:
-            ws_productos.append_rows([_ordenar_fila_historico(cols_productos, HEADERS_PRODUCTOS, f) for f in filas_productos], value_input_option="RAW")
-
+        grupos = [(ws_tickets, cols_tickets, HEADERS_TICKETS, filas_tickets, "id_ticket"),
+                  (ws_productos, cols_productos, HEADERS_PRODUCTOS, filas_productos, "id_linea")]
+        def comprobar():
+            return [_filas_historico_pendientes(*grupo) for grupo in grupos]
+        def celda(v):
+            return {"userEnteredValue": {"numberValue": v} if isinstance(v, (int, float)) else {"stringValue": str(v)}} if v != "" else {}
+        pendientes = comprobar()
+        solicitudes = [{"appendCells": {"sheetId": grupo[0].id,
+                         "rows": [{"values": [celda(v) for v in fila]} for fila in faltantes],
+                         "fields": "userEnteredValue"}}
+                        for grupo, faltantes in zip(grupos, pendientes) if faltantes]
+        error_escritura = None
+        if solicitudes:
+            try:
+                ss.batch_update({"requests": solicitudes})
+            except Exception as error:
+                error_escritura = error
+        # Incluso si la respuesta de escritura se perdió, intentar confirmar leyendo.
+        try:
+            faltan_t, faltan_p = comprobar()
+        except Exception as error:
+            raise RuntimeError(f"No se pudo verificar el guardado: {error}. Conserva la sesión y vuelve a verificar.") from error
+        if faltan_t or faltan_p:
+            raise RuntimeError(f"Guardado no confirmado: faltan {len(faltan_t)} tickets y {len(faltan_p)} líneas de productos. "
+                               "Conserva la sesión y pulsa nuevamente para comprobar y completar únicamente lo faltante."
+                               + (f" Detalle: {error_escritura}" if error_escritura else ""))
         return len(filas_tickets), len(filas_productos)
     except Exception as e:
         return None, str(e)
@@ -4602,22 +4667,17 @@ with tab_resumen:
                 "Los datos quedan en las pestañas HISTORICO_TICKETS y HISTORICO_PRODUCTOS."
             )
 
-            if st.session_state.get("historico_guardado_sesion", False):
-                st.success("✅ Esta sesión ya fue guardada al histórico.")
-                if st.button("Guardar de nuevo (duplicará registros)"):
-                    st.session_state["historico_guardado_sesion"] = False
-                    st.rerun()
+            if st.session_state.get("historico_guardado_sesion", False) and not any(p.get("_historico_id") for p in pedidos):
+                st.warning("Esta sesión incluye tickets guardados con la versión anterior, sin identificadores. No vuelvas a guardarlos sin revisar ambas hojas para evitar duplicados.")
             else:
-                if st.button("💾 Guardar todos los tickets al histórico", type="primary"):
-                    with st.spinner("Guardando en Google Sheets..."):
+                if st.button("💾 Guardar / verificar todos los tickets al histórico", type="primary"):
+                    with st.spinner("Comprobando, guardando y verificando ambas hojas de Google Sheets..."):
                         tickets_g, productos_g = guardar_pedidos_en_historico(pedidos)
                     if tickets_g is None:
-                        st.error(f"Error al guardar: {productos_g}")
+                        st.session_state["historico_guardado_sesion"] = False
+                        st.error(f"Guardado no confirmado: {productos_g}")
                     else:
-                        st.success(
-                            f"✅ Guardados {tickets_g} tickets y {productos_g} productos al histórico. "
-                            "Velos en la pestaña 'Análisis de clientes'."
-                        )
+                        st.success(f"✅ Guardado verificado: {tickets_g} tickets y {productos_g} líneas de productos confirmados en ambas hojas de Google Sheets.")
                         st.session_state["historico_guardado_sesion"] = True
                         cargar_historico.clear()
 
