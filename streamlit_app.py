@@ -17,6 +17,7 @@ import json
 from html import escape as escapar_html
 import streamlit.components.v1 as components
 import sat_cola
+import sat_coord
 
 # ============================
 # Configuración de página
@@ -7642,7 +7643,7 @@ with tab_sat:
     # el teléfono, otra pestaña o después de un reinicio de sesión Streamlit.
     st.markdown("### 🎛️ Control del robot SAT")
     st.caption("Controla una captura en curso y responde preguntas desde esta página. "
-               "El navegador real del SAT sigue abierto en tu Mac.")
+               "El navegador real del SAT sigue abierto en la computadora activa.")
     try:
         _pin_sat = str(st.secrets.get("sat_access_pin", ""))
     except Exception:
@@ -7664,6 +7665,33 @@ with tab_sat:
             else:
                 st.error("Clave de acceso incorrecta")
     else:
+        with st.expander("Agentes SAT y avisos WhatsApp", expanded=True):
+            try:
+                _ss_ag = _abrir_spreadsheet()
+                _agentes = sat_coord.estado(_ss_ag)
+                _bloqueo = sat_coord.bloqueo(_ss_ag)
+                _cols = st.columns(2)
+                for _col, _ag in zip(_cols,_agentes):
+                    with _col:
+                        st.markdown(f"**{_ag['role']}** · " + ("Disponible / conectado" if _ag['active'] else "Sin señal reciente"))
+                        if _ag['active']: st.caption(_ag['state'] + (" · " + _ag['job'][:8] if _ag['job'] else ""))
+                        st.caption("WhatsApp: " + (_ag['wa'] or "Sin información"))
+                st.caption("Windows principal; Mac respaldo automático. No hay selector.")
+                if _bloqueo:
+                    st.info(f"Trabajo reservado: {_bloqueo['job'][:8]} · {_bloqueo['role']}")
+                    if not any(a['active'] and a['role']==_bloqueo['role'] for a in _agentes):
+                        st.warning("El propietario no reporta actividad. Por seguridad no se retomará ni se liberará automáticamente. Detén ambos agentes y verifica en SAT antes de liberar el bloqueo.")
+                _cfg_wa = sat_coord.config(_ss_ag)
+                with st.form("sat_config_wa"):
+                    _wa_on=st.checkbox("Activar mensajes por WhatsApp",value=bool(_cfg_wa.get('enabled')))
+                    _wa_num=st.text_input("Número destinatario internacional (solo dígitos)",value=_cfg_wa.get('number',''))
+                    _wa_events=st.multiselect("Eventos a notificar",list(sat_coord.EVENTOS),default=[e for e in _cfg_wa.get('events',[]) if e in sat_coord.EVENTOS],format_func=lambda e:sat_coord.EVENTOS[e])
+                    if st.form_submit_button("Guardar configuración WhatsApp"):
+                        sat_coord.guardar_config(_ss_ag,{'enabled':_wa_on,'number':_wa_num.strip(),'events':_wa_events})
+                        st.success("Configuración guardada. Se aplicará en el próximo ciclo del agente.")
+                st.caption("WhatsApp Web no es obligatorio para facturar. La entrega no se garantiza.")
+            except Exception as _err_ag:
+                st.warning(f"Panel de agentes no disponible: {_err_ag}. El control SAT continúa.")
         if st.button("🔄 Consultar estado del robot", key="sat_control_remoto_refrescar", use_container_width=True):
             _sat_limpiar_cache_control(); st.rerun()
         try:
@@ -7748,7 +7776,7 @@ with tab_sat:
                         st.markdown("#### 3. Sellar factura (solo después de Guardar y Vista Previa)")
                         st.caption("El robot pulsó Guardar y Vista Previa antes de habilitar Sellar. Verifica RFC, razón social, CP, régimen fiscal, conceptos, impuestos y total. "
                                    "La clave de timbrado es distinta de la clave para iniciar la captura. "
-                                   "La misma clave debe haberse configurado UNA VEZ en el agente de tu Mac.")
+                                   "La misma clave debe haberse configurado UNA VEZ en el agente del equipo activo.")
                         if not _pin_timbrado:
                             st.error("Falta sat_timbrado_pin en Streamlit Secrets. No se permite timbrar.")
                         elif len(_pin_timbrado) < 16:
@@ -7814,7 +7842,7 @@ with tab_sat:
                                 else:
                                     st.info(f"{_tipo} todavía no disponible desde el SAT")
                         st.caption("Los documentos descargados desde el SAT también se guardan automáticamente "
-                            "en una carpeta nueva del Escritorio del Mac, con nombre del cliente y fecha. "
+                            "en una carpeta nueva del Escritorio del equipo activo, con nombre del cliente y fecha. "
                             "Si facturas varias veces al mismo cliente en el día, se agrega (2), (3), etc. "
                             "La transferencia a la app usa Sat_Archivos. No se generan comprobantes simulados.")
 
@@ -7921,7 +7949,7 @@ with tab_sat:
                             except Exception as _exc:
                                 st.error(f"No se pudo enviar el comando: {_exc}")
                 if _estado_sat["estado"] == "PENDIENTE":
-                    st.caption("El robot aún no recoge el trabajo. Revisa que tu Mac y el agente estén activos.")
+                    st.caption("El robot aún no recoge el trabajo. Revisa que Windows o Mac y su agente estén activos.")
             except Exception as _exc:
                 st.error(f"No se pudo controlar la factura: {_exc}")
 
@@ -8162,7 +8190,7 @@ with tab_sat:
                     st.markdown("**Iniciar captura desde la app**")
                     st.caption("Al iniciar, el agente tomará los datos del ticket y del "
                                "cliente seleccionado, sin volver a consultar Clientes_Factura. "
-                               "Los certificados se leen solo desde tu Mac.")
+                               "Los certificados se leen solo desdel equipo activo.")
                     if not st.session_state.get("sat_puente_autorizado", False):
                         st.info("Desbloquea el panel Control del robot SAT que aparece arriba "
                                 "para iniciar la captura desde esta app.")
