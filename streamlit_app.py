@@ -7532,7 +7532,7 @@ def _sat_datos_linea_ticket(linea):
         "unidad_esperada": _sat_unidad_venta_a_sat(origen),
     }
 
-def _sat_exportar_pedido(pedido, registros_sat, retener_isr):
+def _sat_exportar_pedido(pedido, registros_sat, retener_isr, permitir_faltantes=False):
     """El JSON toma claves y unidades de Sat!A:C, no del navegador."""
     import json
     import re
@@ -7543,14 +7543,20 @@ def _sat_exportar_pedido(pedido, registros_sat, retener_isr):
     for i, linea in enumerate(pedido["productos"], 1):
         nombre = str(linea[0]).strip()
         registro = registros_sat.get(_sat_normalizar_producto(nombre))
-        if not registro:
+        if not registro and not permitir_faltantes:
             raise ValueError(f"{nombre}: no está registrado en la hoja Sat.")
+        registro = registro or {"clave": "", "unidad": ""}
         clave = str(registro["clave"]).strip()
         unidad_sat = str(registro["unidad"]).strip().upper()
-        if not re.fullmatch(r"[0-9]{8}", clave):
-            raise ValueError(f"{nombre}: falta una clave SAT de 8 dígitos en Sat!B.")
         unidad_origen = unidad_visual_linea(linea)
         unidad_esperada = _sat_unidad_venta_a_sat(unidad_origen)
+        falta = not clave or not unidad_sat
+        if clave and not re.fullmatch(r"[0-9]{8}", clave):
+            raise ValueError(f"{nombre}: clave SAT inválida.")
+        if falta and not permitir_faltantes:
+            raise ValueError(f"{nombre}: faltan datos en Sat!B:C.")
+        if falta:
+            unidad_sat = unidad_sat or unidad_esperada
         if unidad_sat != unidad_esperada:
             raise ValueError(f"{nombre}: la hoja Sat indica {unidad_sat or '(vacío)'}, "
                              f"pero esta venta requiere {unidad_esperada}. Revisa Sat!C "
@@ -7569,6 +7575,8 @@ def _sat_exportar_pedido(pedido, registros_sat, retener_isr):
             "numero": i,
             "descripcion": (f"{nombre} (costal)" if unidad_origen == "costal" else nombre),
             "clave_producto": clave,
+            "clave_pendiente": falta,
+            "producto_catalogo": nombre,
             "unidad": unidad_sat,
             "cantidad": fmt(cantidad_sat),
             "valor_unitario": fmt(valor_unitario),
@@ -7670,26 +7678,32 @@ with tab_sat:
                 _ss_ag = _abrir_spreadsheet()
                 _agentes = sat_coord.estado(_ss_ag)
                 _bloqueo = sat_coord.bloqueo(_ss_ag)
-                _cols = st.columns(2)
-                for _col, _ag in zip(_cols,_agentes):
-                    with _col:
-                        st.markdown(f"**{_ag['role']}** · " + ("Disponible / conectado" if _ag['active'] else "Sin señal reciente"))
+                for _ag in _agentes:
+                    with st.container():
+                        st.markdown(f"**{_ag['name']}** · Prioridad {_ag['priority']} · " + ("Disponible / conectado" if _ag['active'] else ("Sin señal reciente" if _ag['instance'] else "Aún no instalado")))
                         if _ag['active']: st.caption(_ag['state'] + (" · " + _ag['job'][:8] if _ag['job'] else ""))
                         st.caption("WhatsApp: " + (_ag['wa'] or "Sin información"))
-                st.caption("Windows principal; Mac respaldo automático. No hay selector.")
+                st.caption("Asignación automática por prioridad. Un agente que ya inició conserva el trabajo.")
                 if _bloqueo:
                     st.info(f"Trabajo reservado: {_bloqueo['job'][:8]} · {_bloqueo['role']}")
-                    if not any(a['active'] and a['role']==_bloqueo['role'] for a in _agentes):
-                        st.warning("El propietario no reporta actividad. Por seguridad no se retomará ni se liberará automáticamente. Detén ambos agentes y verifica en SAT antes de liberar el bloqueo.")
+                    if not any(a['active'] and a['role']==_bloqueo['role'] and a['instance']==_bloqueo['instance'] for a in _agentes):
+                        st.warning("El propietario no reporta actividad. Por seguridad no se retomará ni se liberará automáticamente. Detén todos los agentes y verifica en SAT antes de liberar el bloqueo.")
                 _cfg_wa = sat_coord.config(_ss_ag)
                 with st.form("sat_config_wa"):
                     _wa_on=st.checkbox("Activar mensajes por WhatsApp",value=bool(_cfg_wa.get('enabled')))
-                    _wa_num=st.text_input("Número destinatario internacional (solo dígitos)",value=_cfg_wa.get('number',''))
+                    _wa_tipo=st.radio("Tipo de destinatario",["number","group"],index=1 if _cfg_wa.get('destination_type')=='group' else 0,format_func=lambda t: "Grupo de WhatsApp" if t=='group' else "Número telefónico")
+                    _wa_num=st.text_input("Número destinatario internacional (solo dígitos; si elegiste número)",value=_cfg_wa.get('number',''))
+                    _wa_grupo=st.text_input("Nombre exacto del grupo (si elegiste grupo)",value=_cfg_wa.get('group',''))
+                    st.caption("Usa un nombre único y una cuenta que pertenezca al grupo. Solo se enviará al tipo de destinatario seleccionado.")
+                    _wa_replies=st.checkbox("Aceptar respuestas a preguntas SAT desde el grupo (Diego e Iván)",value=_cfg_wa.get("replies",False))
+                    st.caption("Respuestas numeradas con código único. Solo se aceptan remitentes cuyo teléfono se pueda verificar. Los datos fiscales del receptor y el timbrado permanecen en la app.")
+                    _wa_remote=st.checkbox("Permitir !estado y !reiniciar desde el grupo (Diego e Iván)",value=_cfg_wa.get("remote",False))
+                    st.caption("Reinicio del equipo conectado si está libre o en Vista Previa, previa verificación del borrador SAT. Nunca durante captura o timbrado. Ejemplo: !reiniciar DIEGO-MAC")
                     _wa_events=st.multiselect("Eventos a notificar",list(sat_coord.EVENTOS),default=[e for e in _cfg_wa.get('events',[]) if e in sat_coord.EVENTOS],format_func=lambda e:sat_coord.EVENTOS[e])
                     if st.form_submit_button("Guardar configuración WhatsApp"):
-                        sat_coord.guardar_config(_ss_ag,{'enabled':_wa_on,'number':_wa_num.strip(),'events':_wa_events})
+                        sat_coord.guardar_config(_ss_ag,{'enabled':_wa_on,'destination_type':_wa_tipo,'number':_wa_num.strip(),'group':_wa_grupo.strip(),'events':_wa_events,'replies':_wa_replies,'remote':_wa_remote})
                         st.success("Configuración guardada. Se aplicará en el próximo ciclo del agente.")
-                st.caption("WhatsApp Web no es obligatorio para facturar. La entrega no se garantiza.")
+                st.caption("Los avisos usan mensajes conversacionales del agente identificado por equipo y propietario. Selecciona Captura iniciada para recibir el saludo inicial. WhatsApp Web no es obligatorio para facturar. La entrega no se garantiza.")
             except Exception as _err_ag:
                 st.warning(f"Panel de agentes no disponible: {_err_ag}. El control SAT continúa.")
         if st.button("🔄 Consultar estado del robot", key="sat_control_remoto_refrescar", use_container_width=True):
@@ -7728,7 +7742,7 @@ with tab_sat:
                 # La captura del SAT es distinta del ticket calculado localmente.
                 # La contraseña de timbrado se verifica EXCLUSIVAMENTE en Streamlit.
                 _vista_sat = None
-                if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML"):
+                if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML", "BORRADOR_GUARDADO_REINICIO"):
                     st.markdown("#### 2. Vista Previa del SAT para revisión desde teléfono")
                     try:
                         _vista_sat = _sat_vista_control_cache(_id_act_sat)
@@ -7752,7 +7766,7 @@ with tab_sat:
                     # PDF original descargado al pulsar Vista Previa en el SAT.
                     # Distinto del PDF oficial posterior al timbrado.
                     _pdf_previa = None
-                    if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE"):
+                    if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "BORRADOR_GUARDADO_REINICIO"):
                         try:
                             _pdf_previa = _sat_pdf_previa_control_cache(_id_act_sat)
                         except Exception as exc:
@@ -8181,12 +8195,15 @@ with tab_sat:
                 help="Solo cuando corresponda legalmente; no todas las operaciones llevan retención.")
             st.warning("Configuración actual del robot: ObjetoImp 02 e IVA 0%, como el script original. "
                        "Verifica la clasificación fiscal y las retenciones de CADA concepto antes de emitir el CFDI.")
-            if pendientes:
-                st.error("No se puede preparar la factura: " + " | ".join(sorted(set(pendientes))))
+            bloqueantes = [p for p in pendientes if not p.endswith((": no registrado en Sat", ": clave SAT faltante", ": unidad SAT faltante"))]
+            if claves_faltantes:
+                st.info("También puedes iniciar sin estas claves: el agente las solicitará por WhatsApp o en Control del robot SAT y verificará la selección antes de registrarla.")
+            if bloqueantes:
+                st.error("No se puede preparar la factura: " + " | ".join(sorted(set(bloqueantes))))
             else:
                 try:
                     contenido_sat = _sat_exportar_pedido(
-                        pedido_sat, sat_registros, aplicar_retencion_sat)
+                        pedido_sat, sat_registros, aplicar_retencion_sat, permitir_faltantes=True)
                     st.markdown("**Iniciar captura desde la app**")
                     st.caption("Al iniciar, el agente tomará los datos del ticket y del "
                                "cliente seleccionado, sin volver a consultar Clientes_Factura. "
