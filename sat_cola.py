@@ -102,26 +102,44 @@ def limpiar_pregunta(ws, numero: int):
     ], value_input_option="RAW")
 
 
-def respuesta_actual(ws, numero: int, pregunta_id: str):
-    """Lee comando E y respuesta J con UNA solicitud de lectura, no dos."""
-    valores = ws.get(range_name=f"E{numero}:J{numero}")
-    fila = (valores[0] if valores else []) + [""] * 6
-    comando = (fila[0] or "").strip().upper()
-    if comando not in ("RESPONDER_SAT", "BUSCAR_SAT"):
+def _titulo_respuesta(pregunta_id):
+    if not re.fullmatch(r"[a-f0-9]{32}", pregunta_id):
+        raise ValueError("ID de pregunta inválido")
+    return "Sat_R_" + pregunta_id
+
+
+def _leer_reserva_respuesta(ss, pregunta_id):
+    import gspread
+    try:
+        hoja = ss.worksheet(_titulo_respuesta(pregunta_id))
+    except gspread.WorksheetNotFound:
         return None
-    raw = fila[5] or ""
+    raw = hoja.acell("A1").value
     if not raw:
-        return None
+        raise RuntimeError("Reserva de respuesta incompleta")
     respuesta = json.loads(raw)
     if respuesta.get("id") != pregunta_id:
-        raise ValueError("La respuesta corresponde a otra pregunta SAT. No se aplicará.")
-    if (comando == "BUSCAR_SAT") != (respuesta.get("accion") == "buscar"):
-        raise ValueError("Comando y acción de pregunta SAT no coinciden")
+        raise ValueError("Respuesta de otra pregunta")
     return respuesta
 
 
-def enviar_respuesta(ss, id_trabajo: str, pregunta_id: str, accion: str, valor: str):
+def respuesta_actual(ws, numero: int, pregunta_id: str):
+    # La reserva central es la única fuente de respuestas en V4.
+    return _leer_reserva_respuesta(ws.spreadsheet, pregunta_id)
+
+
+def borrar_reserva_respuesta(ss, pregunta_id):
+    import gspread
+    try:
+        hoja = ss.worksheet(_titulo_respuesta(pregunta_id))
+    except gspread.WorksheetNotFound:
+        return
+    ss.del_worksheet(hoja)
+
+
+def enviar_respuesta(ss, id_trabajo: str, pregunta_id: str, accion: str, valor: str, *, origen="Streamlit"):
     """Recibe decisión del usuario; nunca transfiere claves de e.firma."""
+    _titulo_respuesta(pregunta_id)
     if accion not in ("seleccionar", "buscar", "escribir", "revisar", "otro"):
         raise ValueError("Acción de pregunta desconocida")
     valor = str(valor).strip()
@@ -152,6 +170,8 @@ def enviar_respuesta(ss, id_trabajo: str, pregunta_id: str, accion: str, valor: 
             raise ValueError("Este campo requiere seleccionar una opción del SAT")
         if not valor:
             raise ValueError("El campo no puede estar vacío")
+        if pregunta.get("campo") == "clave_producto_faltante" and not re.fullmatch(r"[0-9]{8}", valor):
+            raise ValueError("La clave SAT debe tener exactamente ocho dígitos")
         if pregunta.get("campo") in ("codigo_postal", "codigo_postal_otro") and not re.fullmatch(r"\d{5}", valor):
             raise ValueError("El código postal debe tener cinco dígitos")
         if pregunta.get("campo") == "nombre_receptor" and len(valor) < 2:
@@ -160,12 +180,25 @@ def enviar_respuesta(ss, id_trabajo: str, pregunta_id: str, accion: str, valor: 
             raise ValueError("El RFC debe tener 12 o 13 caracteres válidos")
     if accion == "buscar" and tipo not in ("seleccion", "autocompletar"):
         raise ValueError("Este campo no tiene opciones para buscar")
-    paquete = json.dumps({"id": pregunta_id, "accion": accion, "valor": valor}, ensure_ascii=False)
-    # Una actualización única y ordenada: primero respuesta J, después comando E.
-    ws.batch_update([
-        {"range": f"J{numero}", "values": [[paquete]]},
-        {"range": f"E{numero}", "values": [["BUSCAR_SAT" if accion == "buscar" else "RESPONDER_SAT"]]},
-    ], value_input_option="RAW")
+    if origen not in ("Streamlit", "Diego", "Iván"):
+        raise ValueError("Origen no autorizado")
+    paquete = json.dumps({"id": pregunta_id, "accion": accion, "valor": valor, "origen": origen}, ensure_ascii=False)
+    # Nombre único + datos en una única transacción: gana el primer envío
+    # confirmado por Sheets, aunque Streamlit y WhatsApp respondan a la vez.
+    import secrets
+    sid = secrets.randbelow(2**30)+1
+    try:
+        ss.batch_update({"requests": [
+            {"addSheet":{"properties":{"sheetId":sid,"title":_titulo_respuesta(pregunta_id),"gridProperties":{"rowCount":1,"columnCount":1}}}},
+            {"updateCells":{"start":{"sheetId":sid,"rowIndex":0,"columnIndex":0},"rows":[{"values":[{"userEnteredValue":{"stringValue":paquete}}]}],"fields":"userEnteredValue"}}
+        ]})
+    except Exception:
+        existente = _leer_reserva_respuesta(ss, pregunta_id)
+        if existente and existente == json.loads(paquete):
+            return
+        if existente:
+            raise ValueError("Esta pregunta ya fue respondida")
+        raise
 
 
 def comprimir(paquete: dict) -> str:
@@ -216,6 +249,8 @@ def consultar(ss, id_trabajo: str) -> dict:
         raw = ws.acell(f"I{numero}").value or ""
         if raw:
             pregunta = json.loads(raw)
+    if pregunta and _leer_reserva_respuesta(ss, pregunta["id"]):
+        fila[4] = "RESPONDER_SAT"
     return {"fila": numero, "id": fila[0], "creado": fila[1], "estado": fila[2], "comando": fila[4], "mensaje": fila[5], "paso": fila[6], "actualizado": fila[7], "pregunta": pregunta}
 
 
