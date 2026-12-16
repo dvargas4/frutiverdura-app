@@ -329,53 +329,69 @@ def cargar_catalogo_gsheets(modalidad):
     return catalogo_desde_filas(valores[1:], modalidad, valores[0] if valores else [])
 
 
-def limpiar_estado_catalogo():
-    """Descarta precios, borradores, widgets y descargas de la carga anterior."""
-    conservar = set(DATOS_POR_CATALOGO) | {
-        "selector_catalogo", "catalogo_activo", "sesiones_catalogo", "emisor_remision",
-        "config_envio_negocios",
-    }
-    for clave in list(st.session_state):
-        if clave not in conservar and not str(clave).startswith("remision_emisor_"):
-            del st.session_state[clave]
-    st.session_state["precios_dict"] = {}
-    st.session_state["costos_dict"] = {}
-    st.session_state["productos_actuales"] = []
-    st.session_state["catalogo_cargado"] = None
-    st.session_state["pegar_reset_count"] = 0
-    st.session_state["factura_reset_count"] = 0
+# Cada lista conserva su propia sesión. Nunca copiar claves de acceso,
+# eventos de botones ni formularios de autorización entre modalidades.
+_ESTADO_LISTA = set(DATOS_POR_CATALOGO) | {
+    "precios_dict", "costos_dict", "productos_actuales", "catalogo_cargado",
+    "pegar_reset_count", "factura_reset_count", "pegar_preview_revision",
+    "preview_pedidos", "factura_preview_pedidos", "opcion_fecha_pedido",
+    "fecha_pedido_custom", "pegar_contacto", "texto_compra", "lista_compra",
+    "compra_revision", "catalogo_seleccionados", "costos_masivos_texto",
+    "catalogo_generado", "catalogo_revision_rubros", "compra_exportacion",
+    "ultima_lectura_catalogo", "error_catalogo",
+}
+
+
+def _es_borrador_lista(k):
+    if k in _ESTADO_LISTA or k.startswith(("texto_pegado_", "rapido_cliente_", "rapido_envio_", "pegar_envio_multi_")):
+        return True
+    return k.startswith("factura_") and any(t in k for t in (
+        "_texto_pegado_", "_rapido_cliente_", "_pegar_contacto", "_opcion_fecha_pedido",
+        "_fecha_pedido_custom", "_incremento_default", "_envio_default", "_comision_default"
+    ))
 
 
 def cambiar_catalogo_activo():
-    """Conserva tickets por modalidad, sin transportar tarifas ni borradores."""
-    anterior = st.session_state.get("catalogo_activo")
-    nuevo = st.session_state["selector_catalogo"]
-    sesiones = st.session_state.setdefault("sesiones_catalogo", {})
+    estado = st.session_state
+    anterior, nuevo = estado.get("catalogo_activo"), estado["selector_catalogo"]
+    if anterior == nuevo:
+        return
+    sesiones = estado.setdefault("sesiones_catalogo", {})
     if anterior in CATALOGOS:
-        sesiones[anterior] = {
-            clave: deepcopy(st.session_state[clave])
-            for clave in DATOS_POR_CATALOGO if clave in st.session_state
-        }
-    limpiar_estado_catalogo()
-    for clave in DATOS_POR_CATALOGO:
-        st.session_state.pop(clave, None)
-    st.session_state.update(deepcopy(sesiones.get(nuevo, {})))
-    st.session_state["catalogo_activo"] = nuevo
+        sesiones[anterior] = {k: deepcopy(estado[k]) for k in list(estado) if _es_borrador_lista(k)}
+    conservar = {"selector_catalogo", "catalogo_activo", "sesiones_catalogo",
+                 "emisor_remision", "config_envio_negocios", "sat_puente_autorizado",
+                 "sat_puente_trabajo", "sat_control_remoto_trabajo"}
+    for k in list(estado):
+        if k not in conservar and not k.startswith("remision_emisor_"):
+            del estado[k]
+    estado["catalogo_activo"] = nuevo
+    estado.update(sesiones.pop(nuevo, {}))
+    if estado.get("catalogo_cargado") == nuevo:
+        estado["catalogo_restaurado"] = True
 
 
-def recargar_catalogo_activo():
-    # Callback: limpia los widgets antes de que Streamlit vuelva a dibujarlos.
-    limpiar_estado_catalogo()
-    modalidad = st.session_state["catalogo_activo"]
+def recargar_catalogo_activo(confirmar=False):
+    estado = st.session_state
+    modalidad = estado["catalogo_activo"]
+    estado.pop("confirmar_recarga", None)
     try:
         precios, costos = cargar_catalogo_gsheets(modalidad)
     except Exception as error:
-        st.session_state["error_catalogo"] = str(error)
+        estado["error_catalogo"] = str(error)
         return
-    # Publicar ambos diccionarios sólo después de validar la hoja completa.
-    st.session_state["precios_dict"] = precios
-    st.session_state["costos_dict"] = costos
-    st.session_state["catalogo_cargado"] = modalidad
+    estado.pop("error_catalogo", None)
+    cambio = precios != estado.get("precios_dict") or costos != estado.get("costos_dict")
+    if cambio and not confirmar and any(estado.get(k) for k in ("preview_pedidos", "factura_preview_pedidos")):
+        estado["confirmar_recarga"] = True
+        return
+    if cambio:
+        for k in ("preview_pedidos", "factura_preview_pedidos", "catalogo_generado",
+                  "compra_exportacion", "costos_masivos_preview"):
+            estado.pop(k, None)
+    estado.update(precios_dict=precios, costos_dict=costos, catalogo_cargado=modalidad,
+                  ultima_lectura_catalogo=datetime.now(pytz.timezone(ZONA_HORARIA)).strftime("%d/%m %H:%M"))
+    estado.pop("catalogo_restaurado", None)
 
 
 # ============================
@@ -554,8 +570,6 @@ def actualizar_producto_existente(modalidad, nombre, unidad, gramos_por_unidad, 
     st.session_state["catalogo_cargado"] = modalidad
     for clave in ("preview_pedidos", "factura_preview_pedidos", "catalogo_generado"):
         st.session_state.pop(clave, None)
-    st.session_state["pegar_reset_count"] = st.session_state.get("pegar_reset_count", 0) + 1
-    st.session_state["factura_reset_count"] = st.session_state.get("factura_reset_count", 0) + 1
     return fila_n
 
 
@@ -2690,7 +2704,16 @@ with st.sidebar:
     st.button("🔄 Cargar / Recargar catálogo", on_click=recargar_catalogo_activo)
     if st.session_state.get("error_catalogo"):
         st.error(st.session_state["error_catalogo"])
-        st.info("No se cargaron precios. Corrige la hoja seleccionada o sus permisos y vuelve a cargar.")
+        if st.session_state.get("catalogo_cargado") == modalidad:
+            st.warning("No se pudo actualizar. Conservas los precios anteriores y tus borradores.")
+        else:
+            st.info("Revisa los permisos de la hoja y vuelve a cargar.")
+    if st.session_state.get("confirmar_recarga"):
+        st.warning("Hay cambios de catálogo. Si actualizas, tendrás que volver a procesar las vistas previas. Se conservan el texto y los tickets.")
+        st.button("Actualizar y descartar vistas previas", on_click=recargar_catalogo_activo, args=(True,))
+        st.button("Conservar precios anteriores", on_click=st.session_state.pop, args=("confirmar_recarga", None))
+    if st.session_state.get("catalogo_restaurado"):
+        st.caption("Lista recuperada de esta sesión. Pulsa Recargar catálogo para consultar precios nuevos.")
     if st.session_state.get("catalogo_cargado") == modalidad:
         st.success(f"{modalidad}: {len(st.session_state.precios_dict)} productos cargados")
     else:
@@ -2733,15 +2756,18 @@ with st.sidebar:
 
     if st.session_state.get("aviso_producto_guardado"):
         st.success(st.session_state.pop("aviso_producto_guardado"))
-    st.caption("Al cambiar de lista se descartan borradores y catálogos generados. "
-        "Los tickets terminados y gastos quedan separados por lista durante esta sesión. "
-        "Los productos nuevos se guardan únicamente en la hoja seleccionada.")
+    if st.session_state.get("ultima_lectura_catalogo"):
+        st.caption("Última carga de la lista · " + st.session_state.ultima_lectura_catalogo)
+    st.caption("Cada lista conserva sus tickets, gastos y textos de pedido mientras esta sesión siga abierta.")
 
     st.divider()
     st.subheader("Sesión")
     st.metric("Tickets generados", len(st.session_state.pedidos))
-
-    if st.button("🗑️ Limpiar sesión completa", type="secondary"):
+    with st.expander("Limpiar la lista activa"):
+        st.caption("Se borrarán los tickets, gastos y pedidos en preparación de esta lista. El histórico de Sheets se conserva.")
+        _confirmar_limpieza = st.button("Borrar datos de " + modalidad, type="secondary")
+    if _confirmar_limpieza:
+        st.session_state.pop("confirmar_recarga", None)
         st.session_state.pedidos = []
         st.session_state.productos_actuales = []
         st.session_state.gastos_sesion = []
@@ -7708,359 +7734,377 @@ def _sat_limpiar_cache_control():
 
 
 with tab_sat:
-    st.subheader("🧾 Facturación SAT")
-    st.caption('Las claves y unidades fiscales se guardan en Google Sheets, pestaña "Sat". '
-               'A = Producto, B = Clave SAT, C = Unidad y F = Opción SAT (selección automática del agente). No se almacenan certificados en la app.')
-
-    # El panel vive FUERA de la selección del ticket: puede abrirse desde
-    # el teléfono, otra pestaña o después de un reinicio de sesión Streamlit.
-    st.markdown("### 🎛️ Control del robot SAT")
-    st.caption("Controla una captura en curso y responde preguntas desde esta página. "
-               "El navegador real del SAT sigue abierto en la computadora activa.")
-    try:
-        _pin_sat = str(st.secrets.get("sat_access_pin", ""))
-    except Exception:
-        _pin_sat = ""
-    try:
-        _pin_timbrado = str(st.secrets.get("sat_timbrado_pin", ""))
-    except Exception:
-        _pin_timbrado = ""
-    if not _pin_sat:
-        st.error("Configura sat_access_pin en los Secrets de Streamlit para usar el robot.")
-    elif not st.session_state.get("sat_puente_autorizado", False):
-        with st.form("sat_acceso_control_remoto"):
-            _pin_introducido = st.text_input("Clave para controlar el robot SAT", type="password")
-            _acceder = st.form_submit_button("Desbloquear control SAT")
-        if _acceder:
-            if hmac.compare_digest(_pin_introducido, _pin_sat):
-                st.session_state["sat_puente_autorizado"] = True
-                _sat_limpiar_cache_control(); st.rerun()
-            else:
-                st.error("Clave de acceso incorrecta")
-    else:
-        with st.expander("Agentes SAT y avisos WhatsApp", expanded=True):
-            try:
-                _ss_ag = _abrir_spreadsheet()
-                _agentes = sat_coord.estado(_ss_ag)
-                _bloqueo = sat_coord.bloqueo(_ss_ag)
-                for _ag in _agentes:
-                    with st.container():
-                        st.markdown(f"**{_ag['name']}** · Prioridad {_ag['priority']} · " + ("Disponible / conectado" if _ag['active'] else ("Sin señal reciente" if _ag['instance'] else "Aún no instalado")))
-                        if _ag['active']: st.caption(_ag['state'] + (" · " + _ag['job'][:8] if _ag['job'] else ""))
-                        st.caption("WhatsApp: " + (_ag['wa'] or "Sin información"))
-                st.caption("Asignación automática por prioridad. Un agente que ya inició conserva el trabajo.")
-                if _bloqueo:
-                    st.info(f"Trabajo reservado: {_bloqueo['job'][:8]} · {_bloqueo['role']}")
-                    if not any(a['active'] and a['role']==_bloqueo['role'] and a['instance']==_bloqueo['instance'] for a in _agentes):
-                        st.warning("El propietario no reporta actividad. Por seguridad no se retomará ni se liberará automáticamente. Detén todos los agentes y verifica en SAT antes de liberar el bloqueo.")
-                _cfg_wa = sat_coord.config(_ss_ag)
-                with st.form("sat_config_wa"):
-                    _wa_on=st.checkbox("Activar mensajes por WhatsApp",value=bool(_cfg_wa.get('enabled')))
-                    _wa_tipo=st.radio("Tipo de destinatario",["number","group"],index=1 if _cfg_wa.get('destination_type')=='group' else 0,format_func=lambda t: "Grupo de WhatsApp" if t=='group' else "Número telefónico")
-                    _wa_num=st.text_input("Número destinatario internacional (solo dígitos; si elegiste número)",value=_cfg_wa.get('number',''))
-                    _wa_grupo=st.text_input("Nombre exacto del grupo (si elegiste grupo)",value=_cfg_wa.get('group',''))
-                    st.caption("Usa un nombre único y una cuenta que pertenezca al grupo. Solo se enviará al tipo de destinatario seleccionado.")
-                    _wa_replies=st.checkbox("Aceptar respuestas a preguntas SAT desde el grupo (Diego e Iván)",value=_cfg_wa.get("replies",False))
-                    st.caption("Respuestas numeradas con código único. Solo se aceptan remitentes cuyo teléfono se pueda verificar. Los datos fiscales del receptor y el timbrado permanecen en la app.")
-                    _wa_remote=st.checkbox("Permitir !estado y !reiniciar desde el grupo (Diego e Iván)",value=_cfg_wa.get("remote",False))
-                    st.caption("Reinicio del equipo conectado si está libre o en Vista Previa, previa verificación del borrador SAT. Nunca durante captura o timbrado. Ejemplo: !reiniciar DIEGO-MAC")
-                    _wa_events=st.multiselect("Eventos a notificar",list(sat_coord.EVENTOS),default=[e for e in _cfg_wa.get('events',[]) if e in sat_coord.EVENTOS],format_func=lambda e:sat_coord.EVENTOS[e])
-                    if st.form_submit_button("Guardar configuración WhatsApp"):
-                        sat_coord.guardar_config(_ss_ag,{'enabled':_wa_on,'destination_type':_wa_tipo,'number':_wa_num.strip(),'group':_wa_grupo.strip(),'events':_wa_events,'replies':_wa_replies,'remote':_wa_remote})
-                        st.success("Configuración guardada. Se aplicará en el próximo ciclo del agente.")
-                st.caption("Los avisos usan mensajes conversacionales del agente identificado por equipo y propietario. Selecciona Captura iniciada para recibir el saludo inicial. WhatsApp Web no es obligatorio para facturar. La entrega no se garantiza.")
-            except Exception as _err_ag:
-                st.warning(f"Panel de agentes no disponible: {_err_ag}. El control SAT continúa.")
-        if st.button("🔄 Consultar estado del robot", key="sat_control_remoto_refrescar", use_container_width=True):
-            _sat_limpiar_cache_control(); st.rerun()
+    _sat_resumen = st.container()
+    _sat_alertas = st.container()
+    _seguimiento, _preparar, _productos, _ajustes = st.tabs(
+        ["Seguimiento", "Nueva factura", "Productos", "Ajustes"]
+    )
+    with _seguimiento:
         try:
-            _historial_sat = _sat_historial_control_cache()
-        except Exception as _exc:
-            _historial_sat = []
-            st.warning(f"No se pudo consultar Sat_Cola: {_exc}")
-        if not _historial_sat:
-            st.info("Sin solicitudes disponibles en este momento. Si hubo un error 429, espera un minuto y pulsa Consultar estado del robot.")
+            _pin_sat = str(st.secrets.get("sat_access_pin", ""))
+        except Exception:
+            _pin_sat = ""
+        try:
+            _pin_timbrado = str(st.secrets.get("sat_timbrado_pin", ""))
+        except Exception:
+            _pin_timbrado = ""
+        if not _pin_sat:
+            st.error("Configura sat_access_pin en los Secrets de Streamlit para usar el robot.")
+        elif not st.session_state.get("sat_puente_autorizado", False):
+            with st.form("sat_acceso_control_remoto"):
+                _pin_introducido = st.text_input("Clave para controlar el robot SAT", type="password")
+                _acceder = st.form_submit_button("Desbloquear control SAT")
+            if _acceder:
+                if hmac.compare_digest(_pin_introducido, _pin_sat):
+                    st.session_state["sat_puente_autorizado"] = True
+                    _sat_limpiar_cache_control(); st.rerun()
+                else:
+                    st.error("Clave de acceso incorrecta")
         else:
-            _ids_sat = [r["id"] for r in _historial_sat]
-            _id_act_sat = st.session_state.get("sat_puente_trabajo")
-            if _id_act_sat not in _ids_sat:
-                _id_act_sat = _ids_sat[0]
-            _id_act_sat = st.selectbox(
-                "Factura que quieres controlar", _ids_sat,
-                index=_ids_sat.index(_id_act_sat),
-                format_func=lambda jid: next(
-                    (f"{h['folio'] or h['cliente'] or jid[:8]} · {h['estado']} · {h['creado']}"
-                     for h in _historial_sat if h["id"] == jid), jid),
-                key="sat_control_remoto_trabajo",
-            )
-            st.session_state["sat_puente_trabajo"] = _id_act_sat
+            _actualizar_sat, _cerrar_sat = st.columns([2, 1])
+            if _cerrar_sat.button("Bloquear control", key="sat_volver_a_bloquear", use_container_width=True,
+                                  help="Cierra el acceso en esta sesión. La captura en el equipo continúa."):
+                st.session_state["sat_puente_autorizado"] = False
+                _sat_limpiar_cache_control()
+                st.rerun()
+            with _ajustes:
+                st.markdown("**Equipos y prioridad**")
+                try:
+                    _ss_ag = _abrir_spreadsheet()
+                    _agentes = sat_coord.estado(_ss_ag)
+                    _bloqueo = sat_coord.bloqueo(_ss_ag)
+                    _activos = sum(bool(a["active"]) for a in _agentes)
+                    _sat_resumen.markdown(
+                        f"**{_activos} de {len(_agentes)} equipos en línea** · "
+                        + ("Hay una reserva" if _bloqueo else "Sin reserva activa")
+                    )
+                    for _ag in _agentes:
+                        with st.container():
+                            st.markdown(f"**{_ag['name']}** · Prioridad {_ag['priority']} · " + ("Disponible / conectado" if _ag['active'] else ("Sin señal reciente" if _ag['instance'] else "Aún no instalado")))
+                            if _ag['active']: st.caption(_ag['state'] + (" · " + _ag['job'][:8] if _ag['job'] else ""))
+                            st.caption("WhatsApp: " + (_ag['wa'] or "Sin información"))
+                    st.caption("Asignación automática por prioridad. Un agente que ya inició conserva el trabajo.")
+                    if _bloqueo:
+                        _sat_alertas.info(f"Trabajo reservado: {_bloqueo['job'][:8]} · {_bloqueo['role']}")
+                        if not any(a['active'] and a['role']==_bloqueo['role'] and a['instance']==_bloqueo['instance'] for a in _agentes):
+                            _sat_alertas.warning("El propietario no reporta actividad. Por seguridad no se retomará ni se liberará automáticamente. Detén todos los agentes y verifica en SAT antes de liberar el bloqueo.")
+                    st.divider()
+                    st.markdown("**Avisos de WhatsApp**")
+                    _cfg_wa = sat_coord.config(_ss_ag)
+                    with st.form("sat_config_wa"):
+                        _wa_on=st.checkbox("Activar mensajes por WhatsApp",value=bool(_cfg_wa.get('enabled')))
+                        _wa_tipo=st.radio("Tipo de destinatario",["number","group"],index=1 if _cfg_wa.get('destination_type')=='group' else 0,format_func=lambda t: "Grupo de WhatsApp" if t=='group' else "Número telefónico")
+                        _wa_num=st.text_input("Número destinatario internacional (solo dígitos; si elegiste número)",value=_cfg_wa.get('number',''))
+                        _wa_grupo=st.text_input("Nombre exacto del grupo (si elegiste grupo)",value=_cfg_wa.get('group',''))
+                        st.caption("Usa un nombre único y una cuenta que pertenezca al grupo. Solo se enviará al tipo de destinatario seleccionado.")
+                        _wa_replies=st.checkbox("Aceptar respuestas a preguntas SAT desde el grupo (Diego e Iván)",value=_cfg_wa.get("replies",False))
+                        st.caption("Respuestas numeradas con código único. Solo se aceptan remitentes cuyo teléfono se pueda verificar. Los datos fiscales del receptor y el timbrado permanecen en la app.")
+                        _wa_remote=st.checkbox("Permitir !estado y !reiniciar desde el grupo (Diego e Iván)",value=_cfg_wa.get("remote",False))
+                        st.caption("Reinicio del equipo conectado si está libre o en Vista Previa, previa verificación del borrador SAT. Nunca durante captura o timbrado. Ejemplo: !reiniciar DIEGO-MAC")
+                        _wa_events=st.multiselect("Eventos a notificar",list(sat_coord.EVENTOS),default=[e for e in _cfg_wa.get('events',[]) if e in sat_coord.EVENTOS],format_func=lambda e:sat_coord.EVENTOS[e])
+                        if st.form_submit_button("Guardar configuración WhatsApp"):
+                            sat_coord.guardar_config(_ss_ag,{'enabled':_wa_on,'destination_type':_wa_tipo,'number':_wa_num.strip(),'group':_wa_grupo.strip(),'events':_wa_events,'replies':_wa_replies,'remote':_wa_remote})
+                            st.success("Configuración guardada. Se aplicará en el próximo ciclo del agente.")
+                    st.caption("Los avisos usan mensajes conversacionales del agente identificado por equipo y propietario. Selecciona Captura iniciada para recibir el saludo inicial. WhatsApp Web no es obligatorio para facturar. La entrega no se garantiza.")
+                except Exception as _err_ag:
+                    _sat_alertas.warning(f"Panel de agentes no disponible: {_err_ag}. El control SAT continúa.")
+            if _actualizar_sat.button("Actualizar estado", key="sat_control_remoto_refrescar", use_container_width=True):
+                _sat_limpiar_cache_control(); st.rerun()
             try:
-                _estado_sat = _sat_estado_control_cache(_id_act_sat)
-                st.write(f"**Estado:** {_estado_sat['estado']}")
-                if _estado_sat["paso"]:
-                    st.caption(f"Paso: {_estado_sat['paso']}")
-                if _estado_sat["mensaje"]:
-                    st.info(_estado_sat["mensaje"])
-                if _estado_sat["comando"]:
-                    st.caption(f"Esperando respuesta del agente: {_estado_sat['comando']}")
+                _historial_sat = _sat_historial_control_cache()
+            except Exception as _exc:
+                _historial_sat = []
+                st.warning(f"No se pudo consultar Sat_Cola: {_exc}")
+            if not _historial_sat:
+                st.info("Sin solicitudes disponibles en este momento. Si hubo un error 429, espera un minuto y pulsa Actualizar estado.")
+            else:
+                _ids_sat = [r["id"] for r in _historial_sat]
+                _id_act_sat = st.session_state.get("sat_puente_trabajo")
+                if _id_act_sat not in _ids_sat:
+                    _id_act_sat = _ids_sat[0]
+                _id_act_sat = st.selectbox(
+                    "Selecciona una solicitud", _ids_sat,
+                    index=_ids_sat.index(_id_act_sat),
+                    format_func=lambda jid: next(
+                        (f"{h['folio'] or h['cliente'] or jid[:8]} · {h['estado']} · {h['creado']}"
+                         for h in _historial_sat if h["id"] == jid), jid),
+                    key="sat_control_remoto_trabajo",
+                )
+                st.session_state["sat_puente_trabajo"] = _id_act_sat
+                try:
+                    _estado_sat = _sat_estado_control_cache(_id_act_sat)
+                    if _estado_sat["estado"] == "PREGUNTA_SAT":
+                        _sat_alertas.warning("El SAT necesita una respuesta. Abre Seguimiento.")
+                    elif _estado_sat["estado"] == "REVISION_MOVIL":
+                        _sat_alertas.info("Vista previa disponible en Seguimiento. Revisa los datos antes de autorizar.")
+                    st.write(f"**Estado:** {_estado_sat['estado']}")
+                    if _estado_sat["paso"]:
+                        st.caption(f"Paso: {_estado_sat['paso']}")
+                    if _estado_sat["mensaje"]:
+                        st.info(_estado_sat["mensaje"])
+                    if _estado_sat["comando"]:
+                        st.caption(f"Esperando respuesta del agente: {_estado_sat['comando']}")
 
-                # La captura del SAT es distinta del ticket calculado localmente.
-                # La contraseña de timbrado se verifica EXCLUSIVAMENTE en Streamlit.
-                _vista_sat = None
-                if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML", "BORRADOR_GUARDADO_REINICIO"):
-                    st.markdown("#### 2. Vista Previa del SAT para revisión desde teléfono")
-                    try:
-                        _vista_sat = _sat_vista_control_cache(_id_act_sat)
-                    except Exception as exc:
-                        st.warning(f"Todavía no se pudo consultar la vista previa: {exc}")
-                    if _vista_sat:
-                        st.caption("Captura real del navegador SAT, obtenida: " + _vista_sat["fecha"])
-                        st.image(_vista_sat["jpeg"], caption="Pantalla del SAT. Amplía la imagen para revisar los datos.", use_container_width=True)
-                        with st.expander("Texto visible en el SAT", expanded=False):
-                            st.text(_vista_sat["texto"])
-                    else:
-                        st.warning("La vista SAT no está disponible. No se puede autorizar un timbrado sin revisarla.")
-                    if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO"):
-                        if st.button("🔄 Actualizar captura real del SAT",
-                            key=f"sat_actualizar_vista_{_id_act_sat}",
-                            disabled=bool(_estado_sat["comando"]),use_container_width=True):
-                            try:
-                                sat_cola.enviar_comando(_abrir_spreadsheet(), _id_act_sat, "ACTUALIZAR_VISTA")
-                                _sat_limpiar_cache_control(); st.rerun()
-                            except Exception as exc: st.error(str(exc))
-                    # PDF original descargado al pulsar Vista Previa en el SAT.
-                    # Distinto del PDF oficial posterior al timbrado.
-                    _pdf_previa = None
-                    if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "BORRADOR_GUARDADO_REINICIO"):
+                    # La captura del SAT es distinta del ticket calculado localmente.
+                    # La contraseña de timbrado se verifica EXCLUSIVAMENTE en Streamlit.
+                    _vista_sat = None
+                    if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML", "BORRADOR_GUARDADO_REINICIO"):
+                        st.markdown("#### Vista previa del SAT")
                         try:
-                            _pdf_previa = _sat_pdf_previa_control_cache(_id_act_sat)
+                            _vista_sat = _sat_vista_control_cache(_id_act_sat)
                         except Exception as exc:
-                            st.warning(f"No pude consultar el PDF de borrador: {exc}")
-                        if _pdf_previa:
-                            st.markdown("**PDF original de Vista Previa del SAT (sin timbrar)**")
-                            st.caption("Descargado por el robot. Si el SAT no indicó .pdf, se corrigió el nombre. No es el CFDI oficial emitido.")
-                            try:
-                                if hasattr(st, 'pdf'):
-                                    st.pdf(_pdf_previa['bytes'], height=650, key=f"pdf_previa_{_id_act_sat}")
-                            except Exception as exc:
-                                st.info('El visor PDF no está disponible aquí; abre el documento con el botón de descarga.')
-                            st.download_button(
-                                '📄 Abrir / descargar PDF de Vista Previa',
-                                data=_pdf_previa['bytes'], file_name='Vista_Previa_SAT.pdf',
-                                mime='application/pdf', key=f'pdf_sat_real_{_id_act_sat}',
-                                use_container_width=True)
+                            st.warning(f"Todavía no se pudo consultar la vista previa: {exc}")
+                        if _vista_sat:
+                            st.caption("Captura real del navegador SAT, obtenida: " + _vista_sat["fecha"])
+                            st.image(_vista_sat["jpeg"], caption="Pantalla del SAT. Amplía la imagen para revisar los datos.", use_container_width=True)
+                            with st.expander("Texto visible en el SAT", expanded=False):
+                                st.text(_vista_sat["texto"])
                         else:
-                            st.warning('El PDF original de Vista Previa aún no está disponible. No se habilita Sellar.')
-                    if _estado_sat["estado"] == "REVISION_MOVIL":
-                        st.markdown("#### 3. Sellar factura (solo después de Guardar y Vista Previa)")
-                        st.caption("El robot pulsó Guardar y Vista Previa antes de habilitar Sellar. Verifica RFC, razón social, CP, régimen fiscal, conceptos, impuestos y total. "
-                                   "La clave de timbrado es distinta de la clave para iniciar la captura. "
-                                   "La misma clave debe haberse configurado UNA VEZ en el agente del equipo activo.")
-                        if not _pin_timbrado:
-                            st.error("Falta sat_timbrado_pin en Streamlit Secrets. No se permite timbrar.")
-                        elif len(_pin_timbrado) < 16:
-                            st.error("sat_timbrado_pin debe tener al menos 16 caracteres.")
-                        elif hmac.compare_digest(_pin_timbrado, _pin_sat):
-                            st.error("La contraseña de timbrado NO puede ser igual a sat_access_pin.")
-                        elif _vista_sat and _pdf_previa:
-                            with st.form(f"sat_confirmar_timbrado_{_id_act_sat}", clear_on_submit=True):
-                                _comprobado = st.checkbox("Revisé la vista previa real del SAT y verifico que todos los datos son correctos")
-                                _clave_sellado = st.text_input("Segunda contraseña: autorización de timbrado", type="password")
-                                _confirmacion_sellado = st.text_input("Escribe SELLAR para confirmar")
-                                _autorizar = st.form_submit_button(
-                                    "🔐 SELLAR factura con segunda contraseña", type="primary",
-                                    disabled=bool(_estado_sat["comando"]), use_container_width=True)
-                            if _autorizar:
-                                if not _comprobado:
-                                    st.error("Primero debes marcar que revisaste la factura.")
-                                elif not hmac.compare_digest(_clave_sellado, _pin_timbrado):
-                                    st.error("Contraseña exclusiva de timbrado incorrecta. No se envió ninguna orden.")
-                                elif _confirmacion_sellado.strip().upper() != "SELLAR":
-                                    st.error("Escribe SELLAR para autorizar la emisión.")
-                                else:
-                                    try:
-                                        sat_cola.enviar_comando(
-                                            _abrir_spreadsheet(), _id_act_sat, "TIMBRAR",
-                                            vista_hash=_vista_sat["hash"], confirmacion="TIMBRAR",
-                                            firma=sat_cola.firmar_timbrado(
-                                                sat_cola.derivar_clave_timbrado(_pin_timbrado),
-                                                _id_act_sat, _vista_sat["hash"]))
-                                        st.success("Autorización enviada. El robot realizará un único intento de sellado.")
-                                        _sat_limpiar_cache_control(); st.rerun()
-                                    except Exception as exc:
-                                        st.error(f"No se autorizó el timbrado: {exc}")
-                    if _estado_sat["estado"] in ("RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML"):
-                        st.markdown("#### XML y PDF de la factura")
-                        if _estado_sat["estado"] == "RESULTADO_SELLO":
-                            if st.button("📥 Volver a intentar recuperar XML y PDF (sin volver a timbrar)",
-                                    key=f"sat_recuperar_docs_{_id_act_sat}",
-                                    disabled=bool(_estado_sat["comando"]), use_container_width=True):
+                            st.warning("La vista SAT no está disponible. No se puede autorizar un timbrado sin revisarla.")
+                        if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO"):
+                            if st.button("🔄 Actualizar captura real del SAT",
+                                key=f"sat_actualizar_vista_{_id_act_sat}",
+                                disabled=bool(_estado_sat["comando"]),use_container_width=True):
                                 try:
-                                    sat_cola.enviar_comando(_abrir_spreadsheet(), _id_act_sat, "RECUPERAR_ARCHIVOS")
+                                    sat_cola.enviar_comando(_abrir_spreadsheet(), _id_act_sat, "ACTUALIZAR_VISTA")
                                     _sat_limpiar_cache_control(); st.rerun()
                                 except Exception as exc: st.error(str(exc))
-                        try:
-                            _archivos_sat = _sat_archivos_control_cache(_id_act_sat)
-                        except Exception as exc:
-                            st.error(f"No pude consultar los documentos fiscales: {exc}")
-                            _archivos_sat = {}
-                        if "XML" in _archivos_sat:
-                            st.success("XML timbrado disponible. UUID: " + _archivos_sat["XML"]["uuid"])
-                        else:
-                            st.warning("No hay XML timbrado recuperado. No consideres confirmada la emisión.")
-                        _colxml, _colpdf = st.columns(2)
-                        for _col,_tipo,_mime in ((_colxml,"XML","application/xml"),(_colpdf,"PDF","application/pdf")):
-                            with _col:
-                                if _tipo in _archivos_sat:
-                                    _arc = _archivos_sat[_tipo]
-                                    st.download_button(
-                                        f"📥 Descargar {_tipo} oficial",
-                                        data=_arc["bytes"], file_name=_arc["nombre"],
-                                        mime=_mime, key=f"sat_desc_{_id_act_sat}_{_tipo}",
-                                        use_container_width=True)
-                                else:
-                                    st.info(f"{_tipo} todavía no disponible desde el SAT")
-                        st.caption("Los documentos descargados desde el SAT también se guardan automáticamente "
-                            "en una carpeta nueva del Escritorio del equipo activo, con nombre del cliente y fecha. "
-                            "Si facturas varias veces al mismo cliente en el día, se agrega (2), (3), etc. "
-                            "La transferencia a la app usa Sat_Archivos. No se generan comprobantes simulados.")
-
-                _preg_sat = _estado_sat.get("pregunta")
-                if _estado_sat["estado"] == "PREGUNTA_SAT" and _preg_sat:
-                    st.markdown(f"#### {_preg_sat['titulo']}")
-                    _concepto_pregunta = _preg_sat.get("concepto")
-                    if isinstance(_concepto_pregunta, dict) and _concepto_pregunta.get("descripcion"):
-                        st.info(
-                            f"**Producto del ticket ({_concepto_pregunta.get('indice', '?')}/"
-                            f"{_concepto_pregunta.get('total', '?')}):** "
-                            f"{_concepto_pregunta['descripcion']}  |  "
-                            f"**Cantidad:** {_concepto_pregunta.get('cantidad', '')} "
-                            f"{_concepto_pregunta.get('unidad', '')}  |  "
-                            f"**Clave SAT buscada:** {_concepto_pregunta.get('clave_producto', '')}"
-                        )
-                    if _preg_sat.get("ayuda"):
-                        st.caption(_preg_sat["ayuda"])
-                    _op_sat = _preg_sat.get("opciones", [])
-                    _qid = _preg_sat["id"]
-                    _tipo = _preg_sat["tipo"]
-                    _bloqueado = bool(_estado_sat["comando"])
-                    _operacion_sat = None
-                    _valor_sat = ""
-                    with st.form(f"sat_responder_{_id_act_sat}_{_qid}"):
-                        if _tipo in ("seleccion", "autocompletar"):
-                            if _op_sat:
-                                _seleccion_sat = st.selectbox(
-                                    "Opciones que encontró el robot en el SAT", _op_sat)
-                                _elegir_sat = st.form_submit_button(
-                                    "✅ Elegir esta opción y continuar", disabled=_bloqueado,
+                        # PDF original descargado al pulsar Vista Previa en el SAT.
+                        # Distinto del PDF oficial posterior al timbrado.
+                        _pdf_previa = None
+                        if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "BORRADOR_GUARDADO_REINICIO"):
+                            try:
+                                _pdf_previa = _sat_pdf_previa_control_cache(_id_act_sat)
+                            except Exception as exc:
+                                st.warning(f"No pude consultar el PDF de borrador: {exc}")
+                            if _pdf_previa:
+                                st.markdown("**PDF original de Vista Previa del SAT (sin timbrar)**")
+                                st.caption("Descargado por el robot. Si el SAT no indicó .pdf, se corrigió el nombre. No es el CFDI oficial emitido.")
+                                try:
+                                    if hasattr(st, 'pdf'):
+                                        st.pdf(_pdf_previa['bytes'], height=650, key=f"pdf_previa_{_id_act_sat}")
+                                except Exception as exc:
+                                    st.info('El visor PDF no está disponible aquí; abre el documento con el botón de descarga.')
+                                st.download_button(
+                                    '📄 Abrir / descargar PDF de Vista Previa',
+                                    data=_pdf_previa['bytes'], file_name='Vista_Previa_SAT.pdf',
+                                    mime='application/pdf', key=f'pdf_sat_real_{_id_act_sat}',
                                     use_container_width=True)
                             else:
-                                st.warning("El SAT no mostró opciones con la búsqueda actual.")
-                                _elegir_sat = False
-                                _seleccion_sat = ""
-                            _buscar_sat = st.text_input(
-                                "Buscar otras opciones en el SAT", value="",
-                                placeholder="Por ejemplo: efectivo, Peso, RFC o Personas Morales")
-                            _hacer_busqueda = st.form_submit_button(
-                                "🔎 Buscar en el SAT", disabled=_bloqueado,
-                                use_container_width=True)
-                            # Receptor no registrado: elegir Otro en el SAT y
-                            # preguntar sus cuatro datos obligatorios después.
-                            if _preg_sat.get("campo") == "rfc":
-                                _seleccionar_otro_sat = st.form_submit_button(
-                                    "➕ No aparece mi cliente: elegir Otro",
-                                    disabled=_bloqueado, use_container_width=True)
-                            else:
-                                _seleccionar_otro_sat = False
-                            _enviar_directo_sat = False
-                            _directo_sat = ""
-                            if _hacer_busqueda:
-                                _operacion_sat, _valor_sat = "buscar", _buscar_sat
-                            elif _elegir_sat:
-                                _operacion_sat, _valor_sat = "seleccionar", _seleccion_sat
-                            elif _seleccionar_otro_sat:
-                                _operacion_sat, _valor_sat = "otro", "Otro"
-                        elif _tipo == "texto":
-                            _dato_sat = st.text_input(
-                                "Tu respuesta", placeholder="Escribe el dato solicitado",
-                                max_chars=40,
-                            )
-                            if st.form_submit_button("✅ Enviar y continuar", disabled=_bloqueado,
-                                                     use_container_width=True):
-                                _operacion_sat, _valor_sat = "escribir", _dato_sat
-                        else:
-                            st.error("El robot solicitó un tipo de dato no reconocido")
-                        if st.form_submit_button("⚠️ No encuentro la opción, pausar para revisar",
-                                                 disabled=_bloqueado, use_container_width=True):
-                            _operacion_sat, _valor_sat = "revisar", ""
-                    if _operacion_sat:
-                        try:
-                            sat_cola.enviar_respuesta(
-                                _abrir_spreadsheet(), _id_act_sat, _qid, _operacion_sat, _valor_sat)
-                            _sat_limpiar_cache_control(); st.rerun()
-                        except Exception as _exc:
-                            st.error(f"No se pudo enviar la respuesta: {_exc}")
-                    st.caption("Si no aparece la pregunta siguiente, pulsa Consultar estado del robot.")
-                else:
-                    _controles_sat = {
-                        "DATOS_RECEPTOR": [
-                            ("CONTINUAR", "✅ Revisé los datos generales, capturar productos")],
-                        "ERROR_PAUSADO": [
-                            ("REINTENTAR", "🔁 Reintentar este paso"),
-                            ("OMITIR_PASO", "✅ Ya corregí este campo directamente en el SAT"),
-                            ("GUARDADO", "📋 Ya guardé este concepto")],
-                        "REVISION_MOVIL": [("CERRAR", "🗑️ Cancelar: borrar borrador SAT y cerrar navegador")],
-                        "CANCELACION_NO_CONFIRMADA": [
-                            ("REINTENTAR_BORRADO", "🔁 Volver a comprobar y borrar el borrador SAT"),
-                            ("CERRAR_SIN_BORRAR", "Cerrar navegador SIN borrar el borrador del SAT")],
-                        "RESULTADO_SELLO": [("CERRAR", "Cerrar navegador después de revisar el resultado")],
-                        "REVISION_SAT": [("CERRAR", "Cerrar navegador después de revisar y timbrar")],
-                        "ERROR_GRAVE": [("CERRAR", "Cerrar navegador tras revisar error")],
-                    }
-                    for _com_sat, _etq_sat in _controles_sat.get(_estado_sat["estado"], []):
-                        if _com_sat == "GUARDADO" and "Concepto " not in _estado_sat.get("paso", ""):
-                            continue
-                        if st.button(_etq_sat, key=f"sat_control_{_id_act_sat}_{_com_sat}",
-                                     disabled=bool(_estado_sat["comando"]), use_container_width=True):
+                                st.warning('El PDF original de Vista Previa aún no está disponible. No se habilita Sellar.')
+                        if _estado_sat["estado"] == "REVISION_MOVIL":
+                            st.markdown("#### Sellar factura (solo después de Guardar y Vista Previa)")
+                            st.caption("El robot pulsó Guardar y Vista Previa antes de habilitar Sellar. Verifica RFC, razón social, CP, régimen fiscal, conceptos, impuestos y total. "
+                                       "La clave de timbrado es distinta de la clave para iniciar la captura. "
+                                       "La misma clave debe haberse configurado UNA VEZ en el agente del equipo activo.")
+                            if not _pin_timbrado:
+                                st.error("Falta sat_timbrado_pin en Streamlit Secrets. No se permite timbrar.")
+                            elif len(_pin_timbrado) < 16:
+                                st.error("sat_timbrado_pin debe tener al menos 16 caracteres.")
+                            elif hmac.compare_digest(_pin_timbrado, _pin_sat):
+                                st.error("La contraseña de timbrado NO puede ser igual a sat_access_pin.")
+                            elif _vista_sat and _pdf_previa:
+                                with st.form(f"sat_confirmar_timbrado_{_id_act_sat}", clear_on_submit=True):
+                                    _comprobado = st.checkbox("Revisé la vista previa real del SAT y verifico que todos los datos son correctos")
+                                    _clave_sellado = st.text_input("Segunda contraseña: autorización de timbrado", type="password")
+                                    _confirmacion_sellado = st.text_input("Escribe SELLAR para confirmar")
+                                    _autorizar = st.form_submit_button(
+                                        "🔐 SELLAR factura con segunda contraseña", type="primary",
+                                        disabled=bool(_estado_sat["comando"]), use_container_width=True)
+                                if _autorizar:
+                                    if not _comprobado:
+                                        st.error("Primero debes marcar que revisaste la factura.")
+                                    elif not hmac.compare_digest(_clave_sellado, _pin_timbrado):
+                                        st.error("Contraseña exclusiva de timbrado incorrecta. No se envió ninguna orden.")
+                                    elif _confirmacion_sellado.strip().upper() != "SELLAR":
+                                        st.error("Escribe SELLAR para autorizar la emisión.")
+                                    else:
+                                        try:
+                                            sat_cola.enviar_comando(
+                                                _abrir_spreadsheet(), _id_act_sat, "TIMBRAR",
+                                                vista_hash=_vista_sat["hash"], confirmacion="TIMBRAR",
+                                                firma=sat_cola.firmar_timbrado(
+                                                    sat_cola.derivar_clave_timbrado(_pin_timbrado),
+                                                    _id_act_sat, _vista_sat["hash"]))
+                                            st.success("Autorización enviada. El robot realizará un único intento de sellado.")
+                                            _sat_limpiar_cache_control(); st.rerun()
+                                        except Exception as exc:
+                                            st.error(f"No se autorizó el timbrado: {exc}")
+                        if _estado_sat["estado"] in ("RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML"):
+                            st.markdown("#### XML y PDF de la factura")
+                            if _estado_sat["estado"] == "RESULTADO_SELLO":
+                                if st.button("📥 Volver a intentar recuperar XML y PDF (sin volver a timbrar)",
+                                        key=f"sat_recuperar_docs_{_id_act_sat}",
+                                        disabled=bool(_estado_sat["comando"]), use_container_width=True):
+                                    try:
+                                        sat_cola.enviar_comando(_abrir_spreadsheet(), _id_act_sat, "RECUPERAR_ARCHIVOS")
+                                        _sat_limpiar_cache_control(); st.rerun()
+                                    except Exception as exc: st.error(str(exc))
                             try:
-                                sat_cola.enviar_comando(_abrir_spreadsheet(), _id_act_sat, _com_sat)
+                                _archivos_sat = _sat_archivos_control_cache(_id_act_sat)
+                            except Exception as exc:
+                                st.error(f"No pude consultar los documentos fiscales: {exc}")
+                                _archivos_sat = {}
+                            if "XML" in _archivos_sat:
+                                st.success("XML timbrado disponible. UUID: " + _archivos_sat["XML"]["uuid"])
+                            else:
+                                st.warning("No hay XML timbrado recuperado. No consideres confirmada la emisión.")
+                            _colxml, _colpdf = st.columns(2)
+                            for _col,_tipo,_mime in ((_colxml,"XML","application/xml"),(_colpdf,"PDF","application/pdf")):
+                                with _col:
+                                    if _tipo in _archivos_sat:
+                                        _arc = _archivos_sat[_tipo]
+                                        st.download_button(
+                                            f"📥 Descargar {_tipo} oficial",
+                                            data=_arc["bytes"], file_name=_arc["nombre"],
+                                            mime=_mime, key=f"sat_desc_{_id_act_sat}_{_tipo}",
+                                            use_container_width=True)
+                                    else:
+                                        st.info(f"{_tipo} todavía no disponible desde el SAT")
+                            st.caption("Los documentos descargados desde el SAT también se guardan automáticamente "
+                                "en una carpeta nueva del Escritorio del equipo activo, con nombre del cliente y fecha. "
+                                "Si facturas varias veces al mismo cliente en el día, se agrega (2), (3), etc. "
+                                "La transferencia a la app usa Sat_Archivos. No se generan comprobantes simulados.")
+
+                    _preg_sat = _estado_sat.get("pregunta")
+                    if _estado_sat["estado"] == "PREGUNTA_SAT" and _preg_sat:
+                        st.markdown(f"#### {_preg_sat['titulo']}")
+                        _concepto_pregunta = _preg_sat.get("concepto")
+                        if isinstance(_concepto_pregunta, dict) and _concepto_pregunta.get("descripcion"):
+                            st.info(
+                                f"**Producto del ticket ({_concepto_pregunta.get('indice', '?')}/"
+                                f"{_concepto_pregunta.get('total', '?')}):** "
+                                f"{_concepto_pregunta['descripcion']}  |  "
+                                f"**Cantidad:** {_concepto_pregunta.get('cantidad', '')} "
+                                f"{_concepto_pregunta.get('unidad', '')}  |  "
+                                f"**Clave SAT buscada:** {_concepto_pregunta.get('clave_producto', '')}"
+                            )
+                        if _preg_sat.get("ayuda"):
+                            st.caption(_preg_sat["ayuda"])
+                        _op_sat = _preg_sat.get("opciones", [])
+                        _qid = _preg_sat["id"]
+                        _tipo = _preg_sat["tipo"]
+                        _bloqueado = bool(_estado_sat["comando"])
+                        _operacion_sat = None
+                        _valor_sat = ""
+                        with st.form(f"sat_responder_{_id_act_sat}_{_qid}"):
+                            if _tipo in ("seleccion", "autocompletar"):
+                                if _op_sat:
+                                    _seleccion_sat = st.selectbox(
+                                        "Opciones que encontró el robot en el SAT", _op_sat)
+                                    _elegir_sat = st.form_submit_button(
+                                        "✅ Elegir esta opción y continuar", disabled=_bloqueado,
+                                        use_container_width=True)
+                                else:
+                                    st.warning("El SAT no mostró opciones con la búsqueda actual.")
+                                    _elegir_sat = False
+                                    _seleccion_sat = ""
+                                _buscar_sat = st.text_input(
+                                    "Buscar otras opciones en el SAT", value="",
+                                    placeholder="Por ejemplo: efectivo, Peso, RFC o Personas Morales")
+                                _hacer_busqueda = st.form_submit_button(
+                                    "🔎 Buscar en el SAT", disabled=_bloqueado,
+                                    use_container_width=True)
+                                # Receptor no registrado: elegir Otro en el SAT y
+                                # preguntar sus cuatro datos obligatorios después.
+                                if _preg_sat.get("campo") == "rfc":
+                                    _seleccionar_otro_sat = st.form_submit_button(
+                                        "➕ No aparece mi cliente: elegir Otro",
+                                        disabled=_bloqueado, use_container_width=True)
+                                else:
+                                    _seleccionar_otro_sat = False
+                                _enviar_directo_sat = False
+                                _directo_sat = ""
+                                if _hacer_busqueda:
+                                    _operacion_sat, _valor_sat = "buscar", _buscar_sat
+                                elif _elegir_sat:
+                                    _operacion_sat, _valor_sat = "seleccionar", _seleccion_sat
+                                elif _seleccionar_otro_sat:
+                                    _operacion_sat, _valor_sat = "otro", "Otro"
+                            elif _tipo == "texto":
+                                _dato_sat = st.text_input(
+                                    "Tu respuesta", placeholder="Escribe el dato solicitado",
+                                    max_chars=40,
+                                )
+                                if st.form_submit_button("✅ Enviar y continuar", disabled=_bloqueado,
+                                                         use_container_width=True):
+                                    _operacion_sat, _valor_sat = "escribir", _dato_sat
+                            else:
+                                st.error("El robot solicitó un tipo de dato no reconocido")
+                            if st.form_submit_button("⚠️ No encuentro la opción, pausar para revisar",
+                                                     disabled=_bloqueado, use_container_width=True):
+                                _operacion_sat, _valor_sat = "revisar", ""
+                        if _operacion_sat:
+                            try:
+                                sat_cola.enviar_respuesta(
+                                    _abrir_spreadsheet(), _id_act_sat, _qid, _operacion_sat, _valor_sat)
                                 _sat_limpiar_cache_control(); st.rerun()
                             except Exception as _exc:
-                                st.error(f"No se pudo enviar el comando: {_exc}")
-                if _estado_sat["estado"] == "PENDIENTE":
-                    st.caption("El robot aún no recoge el trabajo. Revisa que Windows o Mac y su agente estén activos.")
-            except Exception as _exc:
-                st.error(f"No se pudo controlar la factura: {_exc}")
+                                st.error(f"No se pudo enviar la respuesta: {_exc}")
+                        st.caption("Si no aparece la pregunta siguiente, pulsa Actualizar estado.")
+                    else:
+                        _controles_sat = {
+                            "DATOS_RECEPTOR": [
+                                ("CONTINUAR", "✅ Revisé los datos generales, capturar productos")],
+                            "ERROR_PAUSADO": [
+                                ("REINTENTAR", "🔁 Reintentar este paso"),
+                                ("OMITIR_PASO", "✅ Ya corregí este campo directamente en el SAT"),
+                                ("GUARDADO", "📋 Ya guardé este concepto")],
+                            "REVISION_MOVIL": [("CERRAR", "🗑️ Cancelar: borrar borrador SAT y cerrar navegador")],
+                            "CANCELACION_NO_CONFIRMADA": [
+                                ("REINTENTAR_BORRADO", "🔁 Volver a comprobar y borrar el borrador SAT"),
+                                ("CERRAR_SIN_BORRAR", "Cerrar navegador SIN borrar el borrador del SAT")],
+                            "RESULTADO_SELLO": [("CERRAR", "Cerrar navegador después de revisar el resultado")],
+                            "REVISION_SAT": [("CERRAR", "Cerrar navegador después de revisar y timbrar")],
+                            "ERROR_GRAVE": [("CERRAR", "Cerrar navegador tras revisar error")],
+                        }
+                        for _com_sat, _etq_sat in _controles_sat.get(_estado_sat["estado"], []):
+                            if _com_sat == "GUARDADO" and "Concepto " not in _estado_sat.get("paso", ""):
+                                continue
+                            if st.button(_etq_sat, key=f"sat_control_{_id_act_sat}_{_com_sat}",
+                                         disabled=bool(_estado_sat["comando"]), use_container_width=True):
+                                try:
+                                    sat_cola.enviar_comando(_abrir_spreadsheet(), _id_act_sat, _com_sat)
+                                    _sat_limpiar_cache_control(); st.rerun()
+                                except Exception as _exc:
+                                    st.error(f"No se pudo enviar el comando: {_exc}")
+                    if _estado_sat["estado"] == "PENDIENTE":
+                        st.caption("El robot aún no recoge el trabajo. Revisa que Windows o Mac y su agente estén activos.")
+                except Exception as _exc:
+                    st.error(f"No se pudo controlar la factura: {_exc}")
 
-    st.divider()
 
-    col_sync_sat, col_refresh_sat = st.columns(2)
-    with col_sync_sat:
-        sincronizar_sat = st.button("➕ Sincronizar productos nuevos en Sat", use_container_width=True,
-                                   help="Agrega productos nuevos de los catálogos sin modificar las claves ya guardadas.")
-    with col_refresh_sat:
-        refrescar_sat = st.button("🔄 Actualizar desde Sheets", use_container_width=True)
-    if sincronizar_sat:
-        try:
-            with st.spinner('Sincronizando productos con la hoja Sat...'):
-                resultado_sync = _sat_sincronizar_catalogos()
-            st.session_state["sat_ultimo_sync"] = resultado_sync
+    if not st.session_state.get("sat_puente_autorizado", False) or not _pin_sat:
+        _ajustes.info("Desbloquea el control en Seguimiento para configurar equipos y WhatsApp.")
+
+    with _productos:
+        col_sync_sat, col_refresh_sat = st.columns(2)
+        with col_sync_sat:
+            sincronizar_sat = st.button("➕ Sincronizar productos nuevos en Sat", use_container_width=True,
+                                       help="Agrega productos nuevos de los catálogos sin modificar las claves ya guardadas.")
+        with col_refresh_sat:
+            refrescar_sat = st.button("🔄 Actualizar desde Sheets", use_container_width=True)
+        if sincronizar_sat:
+            try:
+                with st.spinner('Sincronizando productos con la hoja Sat...'):
+                    resultado_sync = _sat_sincronizar_catalogos()
+                st.session_state["sat_ultimo_sync"] = resultado_sync
+                st.rerun()
+            except Exception as exc:
+                st.error(f"No se pudo sincronizar la hoja Sat: {exc}")
+        if refrescar_sat:
+            _sat_leer_base.clear()
             st.rerun()
-        except Exception as exc:
-            st.error(f"No se pudo sincronizar la hoja Sat: {exc}")
-    if refrescar_sat:
-        _sat_leer_base.clear()
-        st.rerun()
 
-    resultado_sync = st.session_state.pop("sat_ultimo_sync", None)
-    if resultado_sync:
-        st.success(f'Hoja Sat sincronizada. Productos agregados: {resultado_sync["agregados"]}. '
-                   'Las claves existentes se conservaron.')
-        if resultado_sync["conflictos"]:
-            st.warning('Hay productos con el mismo nombre, pero distinta unidad entre catálogos. '
-                       'No se agregaron automáticamente: ' + ', '.join(resultado_sync['conflictos']))
-            st.caption('Distingue esos productos por presentación en el catálogo para asignarles '
-                       'claves y unidades sin confundir KGM con H87.')
+        resultado_sync = st.session_state.pop("sat_ultimo_sync", None)
+        if resultado_sync:
+            st.success(f'Hoja Sat sincronizada. Productos agregados: {resultado_sync["agregados"]}. '
+                       'Las claves existentes se conservaron.')
+            if resultado_sync["conflictos"]:
+                st.warning('Hay productos con el mismo nombre, pero distinta unidad entre catálogos. '
+                           'No se agregaron automáticamente: ' + ', '.join(resultado_sync['conflictos']))
+                st.caption('Distingue esos productos por presentación en el catálogo para asignarles '
+                           'claves y unidades sin confundir KGM con H87.')
 
     try:
         sat_base = _sat_leer_base()
@@ -8070,230 +8114,235 @@ with tab_sat:
         # Fallar cerrado: no exportar con datos fiscales desactualizados o inventados.
         sat_base, sat_registros, sat_listo = None, {}, False
         st.warning(f"La base Sat no está disponible: {exc}")
-        st.info('Comprueba que exista la hoja "Sat" en el mismo Google Sheets y usa Actualizar desde Sheets.')
+        st.info('Comprueba la pestaña Sat en Catálogos y pulsa Actualizar desde Sheets en Productos.')
 
-    if sat_listo:
-        total_sat = len(sat_base["registros"])
-        validados_sat = sum(1 for r in sat_base["registros"]
-                           if len(r["clave"]) == 8 and r["unidad"] in SAT_UNIDADES_VALIDAS)
-        st.caption(f"Base Sat: {total_sat} productos | {validados_sat} con clave y unidad | "
-                   f"{total_sat - validados_sat} pendientes")
-        with st.expander("✏️ Administrar claves y unidades de la hoja Sat", expanded=total_sat < 12):
-            st.caption('Los cambios se guardan **solo** al pulsar Guardar. '
-                       'KGM = kilogramo; H87 = pieza, incluyendo costales. '
-                       'La clave debe ser de 8 dígitos; puedes dejarla vacía hasta verificarla.')
-            tabla_base = pd.DataFrame([{
-                "Producto": r["producto"], "Clave SAT": r["clave"], "Unidad": r["unidad"]
-            } for r in sat_base["registros"]], columns=["Producto", "Clave SAT", "Unidad"])
-            editor_base = st.data_editor(
-                tabla_base, hide_index=True, use_container_width=True,
-                disabled=["Producto"], num_rows="fixed",
-                column_config={
-                    "Producto": st.column_config.TextColumn("Producto"),
-                    "Clave SAT": st.column_config.TextColumn("Clave SAT (8 dígitos)"),
-                    "Unidad": st.column_config.SelectboxColumn("Unidad", options=list(SAT_UNIDADES_VALIDAS)),
-                },
-                key=f"sat_base_editor_{sat_base['firma'][:16]}",
-            )
-            if st.button("💾 Guardar cambios en hoja Sat", type="primary", use_container_width=True):
-                try:
-                    with st.spinner('Guardando en Google Sheets...'):
-                        n_guardados = _sat_guardar_cambios(
-                            editor_base.to_dict(orient="records"), sat_base)
-                    st.session_state["sat_guardados_aviso"] = n_guardados
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"No se guardaron los cambios: {exc}")
-            if st.session_state.get("sat_guardados_aviso") is not None:
-                st.success(f"Registros actualizados en Sat: {st.session_state.pop('sat_guardados_aviso')}")
-
-        st.divider()
-        st.markdown("**Preparar un pedido para Playwright**")
-        st.caption("La facturación solo continúa cuando los productos tienen clave SAT y "
-                   "unidad compatible en la hoja Sat.")
-        facturables = [(i, p) for i, p in enumerate(st.session_state.pedidos)
-                      if p.get("tipo") == "factura" and p.get("productos")]
-        if not facturables:
-            st.info("Primero genera un pedido desde la pestaña Factura.")
-        else:
-            indices = [i for i, _ in facturables]
-            indice_pedido_sat = st.selectbox(
-                "Selecciona el pedido a facturar", indices,
-                format_func=lambda i: (
-                    f"{st.session_state.pedidos[i].get('folio_remision','Pedido '+str(i+1))} · "
-                    f"{st.session_state.pedidos[i]['cliente']} · "
-                    f"${st.session_state.pedidos[i]['nuevo_total']:,.2f}"
-                ), key="sat_indice_pedido",
-            )
-            pedido_sat = st.session_state.pedidos[indice_pedido_sat]
-            pedido_sat.setdefault("_ui_id", uuid4().hex)
-            st.write(f"**Cliente:** {pedido_sat['cliente']}")
-            st.write(f"**Venta base para facturar:** ${pedido_sat['nuevo_total']:,.2f}")
-            st.markdown("#### Cliente fiscal (Google Sheets: Clientes_Factura)")
-            st.caption("El nombre del ticket puede ser diferente a la razón social fiscal. "
-                       "Elige siempre el RFC que recibirá esta factura. Los datos se cargan "
-                       "desde Sheets y el robot usa 'Otro' si no está en los receptores del SAT.")
-            _cf_actualizar = st.button("🔄 Actualizar Clientes_Factura desde Sheets",
-                                      key="sat_actualizar_clientes", use_container_width=True)
-            if _cf_actualizar:
-                _cf_leer_base.clear()
-                st.rerun()
-            registro_cliente_sat = None
-            error_cliente_sat = ""
-            try:
-                clientes_fiscales = _cf_leer_base()
-                if not clientes_fiscales:
-                    error_cliente_sat = ("La hoja Clientes_Factura está creada pero sin clientes. "
-                                         "Agrega una fila completa en Sheets y pulsa Actualizar.")
-                else:
-                    # Preguntar expresamente en CADA pedido, sin inferir por el nombre
-                    # del ticket. Las opciones identifican al receptor por RFC y razón social.
-                    opciones_fiscales = [None] + list(range(len(clientes_fiscales)))
-                    _cf_key = f"sat_cliente_fiscal_{pedido_sat['_ui_id']}"
-                    seleccionado_fiscal = st.selectbox(
-                        "¿A qué RFC deseas emitir esta factura?", opciones_fiscales,
-                        format_func=lambda i: (
-                            "Selecciona razón social y RFC (obligatorio)" if i is None else
-                            f"{clientes_fiscales[i]['nombre_razon_social']}  |  "
-                            f"{clientes_fiscales[i]['rfc']}  |  "
-                            f"{clientes_fiscales[i]['cliente']}"
-                        ),
-                        index=0, key=_cf_key,
-                        help="El nombre del ticket puede ser distinto al del receptor fiscal. "
-                             "Elige expresamente el RFC; la app no supone ninguno.",
-                    )
-                    registro_cliente_sat = (clientes_fiscales[seleccionado_fiscal]
-                                            if seleccionado_fiscal is not None else None)
-                    if registro_cliente_sat:
-                        st.dataframe(pd.DataFrame([{
-                            "RFC": registro_cliente_sat["rfc"],
-                            "Razón social": registro_cliente_sat["nombre_razon_social"],
-                            "Código postal": registro_cliente_sat["codigo_postal"],
-                            "Régimen fiscal": registro_cliente_sat["regimen_fiscal"],
-                            "Forma de pago": registro_cliente_sat["forma_pago"],
-                            "Método de pago": registro_cliente_sat["metodo_pago"],
-                            "Moneda": "MXN",
-                            "Uso del CFDI": registro_cliente_sat["uso_cfdi"],
-                        }]), hide_index=True, use_container_width=True)
-                        if registro_cliente_sat["errores"]:
-                            error_cliente_sat = ("Clientes_Factura fila " +
-                                str(registro_cliente_sat["fila"]) + ": " +
-                                "; ".join(registro_cliente_sat["errores"]))
-                    else:
-                        error_cliente_sat = "Elige el cliente fiscal antes de iniciar la factura."
-            except Exception as exc:
-                error_cliente_sat = f"No pude leer Clientes_Factura: {exc}"
-            if error_cliente_sat:
-                st.warning(error_cliente_sat)
-            st.caption("Si el cliente es nuevo, registra RFC, nombre fiscal, CP, régimen, "
-                       "forma, método y uso del CFDI en la hoja Clientes_Factura. Moneda: MXN. "
-                       "Pulsa Actualizar y selecciónalo aquí.")
-            tabla_factura = []
-            pendientes = [error_cliente_sat] if error_cliente_sat else []
-            for linea in pedido_sat["productos"]:
-                nombre = str(linea[0]).strip()
-                dato_ticket = _sat_datos_linea_ticket(linea)
-                esperada = dato_ticket["unidad_esperada"]
-                origen = dato_ticket["origen"]
-                reg = sat_registros.get(_sat_normalizar_producto(nombre))
-                clave = str(reg["clave"]) if reg else ""
-                unidad = str(reg["unidad"]) if reg else ""
-                if not reg:
-                    pendientes.append(f"{nombre}: no registrado en Sat")
-                elif len(clave) != 8:
-                    pendientes.append(f"{nombre}: clave SAT faltante")
-                if reg and not unidad:
-                    pendientes.append(f"{nombre}: unidad SAT faltante")
-                if reg and unidad not in ("", esperada):
-                    pendientes.append(f"{nombre}: unidad Sat {unidad} ≠ {esperada}")
-                tabla_factura.append({
-                    "Producto": nombre,
-                    "Gramos del ticket": float(dato_ticket["gramos"]) if origen in ("g", "kg") else None,
-                    "Cantidad SAT": float(dato_ticket["cantidad"]),
-                    "Unidad SAT": unidad or esperada,
-                    "Presentación": "Costal" if origen == "costal" else
-                                     ("Pieza" if origen == "pz" else "Peso"),
-                    "Precio unitario del ticket": float(dato_ticket["precio_unitario"]),
-                    "Importe del ticket": float(dato_ticket["importe"]),
-                    "Clave SAT": clave,
-                })
-            st.dataframe(pd.DataFrame(tabla_factura), hide_index=True, use_container_width=True)
-            st.caption("Cantidad en gramos y precio unitario calculados desde el ticket generado. "
-                       "No hay que volver a capturarlos ni editarlos para facturar.")
-
-            claves_faltantes = _sat_pendientes_del_ticket(pedido_sat, sat_registros)
-            if claves_faltantes:
-                st.warning(f"Faltan claves SAT de {len(claves_faltantes)} producto(s) de este ticket.")
-                st.markdown("**¿Cuál es la clave SAT de cada producto pendiente?** "
-                            "Las respuestas se guardarán directamente en Sat!A:C.")
-                with st.form(f"sat_faltantes_{pedido_sat['_ui_id']}_{sat_base['firma'][:12]}"):
-                    codigos = {}
-                    for item in claves_faltantes:
-                        key = _sat_normalizar_producto(item["producto"])
-                        codigos[key] = st.text_input(
-                            f"{item['producto']} · Unidad {item['unidad']}",
-                            value=item["clave_actual"], max_chars=8,
-                            placeholder="Clave oficial de 8 dígitos",
-                            key=f"sat_clave_pendiente_{pedido_sat['_ui_id']}_{key}")
-                    guardar_faltantes = st.form_submit_button(
-                        "💾 Registrar claves faltantes en hoja Sat", type="primary",
-                        use_container_width=True)
-                if guardar_faltantes:
+    if not sat_listo:
+        _preparar.warning("No se pudo leer la base fiscal. Actualiza los datos en Productos.")
+    with _productos:
+        if sat_listo:
+            total_sat = len(sat_base["registros"])
+            validados_sat = sum(1 for r in sat_base["registros"]
+                               if len(r["clave"]) == 8 and r["unidad"] in SAT_UNIDADES_VALIDAS)
+            st.caption(f"Base Sat: {total_sat} productos | {validados_sat} con clave y unidad | "
+                       f"{total_sat - validados_sat} pendientes")
+            st.caption("La hoja Sat guarda producto (A), clave (B), unidad (C) y opción automática (F). Los certificados permanecen en el equipo activo.")
+            with st.expander("✏️ Administrar claves y unidades de la hoja Sat", expanded=total_sat < 12):
+                st.caption('Los cambios se guardan **solo** al pulsar Guardar. '
+                           'KGM = kilogramo; H87 = pieza, incluyendo costales. '
+                           'La clave debe ser de 8 dígitos; puedes dejarla vacía hasta verificarla.')
+                tabla_base = pd.DataFrame([{
+                    "Producto": r["producto"], "Clave SAT": r["clave"], "Unidad": r["unidad"]
+                } for r in sat_base["registros"]], columns=["Producto", "Clave SAT", "Unidad"])
+                editor_base = st.data_editor(
+                    tabla_base, hide_index=True, use_container_width=True,
+                    disabled=["Producto"], num_rows="fixed",
+                    column_config={
+                        "Producto": st.column_config.TextColumn("Producto"),
+                        "Clave SAT": st.column_config.TextColumn("Clave SAT (8 dígitos)"),
+                        "Unidad": st.column_config.SelectboxColumn("Unidad", options=list(SAT_UNIDADES_VALIDAS)),
+                    },
+                    key=f"sat_base_editor_{sat_base['firma'][:16]}",
+                )
+                if st.button("💾 Guardar cambios en hoja Sat", type="primary", use_container_width=True):
                     try:
-                        with st.spinner("Guardando y verificando claves en Google Sheets..."):
-                            guardados = _sat_guardar_claves_ticket(claves_faltantes, codigos)
-                        st.session_state["sat_aviso_claves_pedido"] = (
-                            f"Claves verificadas en hoja Sat: {len(claves_faltantes)} "
-                            f"({guardados} nuevos registros o cambios).")
-                        _sat_leer_base.clear()
+                        with st.spinner('Guardando en Google Sheets...'):
+                            n_guardados = _sat_guardar_cambios(
+                                editor_base.to_dict(orient="records"), sat_base)
+                        st.session_state["sat_guardados_aviso"] = n_guardados
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"No se guardaron las claves: {exc}")
-            if st.session_state.get("sat_aviso_claves_pedido"):
-                st.success(st.session_state.pop("sat_aviso_claves_pedido"))
-            if any("unidad Sat" in p for p in pendientes):
-                st.info("Si una unidad no coincide, corrígela en Administrar claves y unidades "
-                        "o en la columna C de Sat antes de facturar.")
-            aplicar_retencion_sat = st.checkbox(
-                "Aplicar retención ISR de 1.25% en los conceptos", value=False,
-                key=f"sat_retencion_{pedido_sat['_ui_id']}",
-                help="Solo cuando corresponda legalmente; no todas las operaciones llevan retención.")
-            st.warning("Configuración actual del robot: ObjetoImp 02 e IVA 0%, como el script original. "
-                       "Verifica la clasificación fiscal y las retenciones de CADA concepto antes de emitir el CFDI.")
-            bloqueantes = [p for p in pendientes if not p.endswith((": no registrado en Sat", ": clave SAT faltante", ": unidad SAT faltante"))]
-            if claves_faltantes:
-                st.info("También puedes iniciar sin estas claves: el agente las solicitará por WhatsApp o en Control del robot SAT y verificará la selección antes de registrarla.")
-            if bloqueantes:
-                st.error("No se puede preparar la factura: " + " | ".join(sorted(set(bloqueantes))))
+                        st.error(f"No se guardaron los cambios: {exc}")
+                if st.session_state.get("sat_guardados_aviso") is not None:
+                    st.success(f"Registros actualizados en Sat: {st.session_state.pop('sat_guardados_aviso')}")
+
+
+    with _preparar:
+        if sat_listo:
+            st.markdown("**Preparar factura**")
+            st.caption("Revisa el cliente y los productos antes de iniciar la captura.")
+            facturables = [(i, p) for i, p in enumerate(st.session_state.pedidos)
+                          if p.get("tipo") == "factura" and p.get("productos")]
+            if not facturables:
+                st.info("Primero genera un pedido desde la pestaña Factura.")
             else:
+                indices = [i for i, _ in facturables]
+                indice_pedido_sat = st.selectbox(
+                    "Selecciona el pedido a facturar", indices,
+                    format_func=lambda i: (
+                        f"{st.session_state.pedidos[i].get('folio_remision','Pedido '+str(i+1))} · "
+                        f"{st.session_state.pedidos[i]['cliente']} · "
+                        f"${st.session_state.pedidos[i]['nuevo_total']:,.2f}"
+                    ), key="sat_indice_pedido",
+                )
+                pedido_sat = st.session_state.pedidos[indice_pedido_sat]
+                pedido_sat.setdefault("_ui_id", uuid4().hex)
+                st.write(f"**Cliente:** {pedido_sat['cliente']}")
+                st.write(f"**Venta base para facturar:** ${pedido_sat['nuevo_total']:,.2f}")
+                st.markdown("#### Datos fiscales del cliente")
+                st.caption("El nombre del ticket puede ser diferente a la razón social fiscal. "
+                           "Elige siempre el RFC que recibirá esta factura. Los datos se cargan "
+                           "desde Sheets y el robot usa 'Otro' si no está en los receptores del SAT.")
+                _cf_actualizar = st.button("🔄 Actualizar Clientes_Factura desde Sheets",
+                                          key="sat_actualizar_clientes", use_container_width=True)
+                if _cf_actualizar:
+                    _cf_leer_base.clear()
+                    st.rerun()
+                registro_cliente_sat = None
+                error_cliente_sat = ""
                 try:
-                    contenido_sat = _sat_exportar_pedido(
-                        pedido_sat, sat_registros, aplicar_retencion_sat, permitir_faltantes=True)
-                    st.markdown("**Iniciar captura desde la app**")
-                    st.caption("Al iniciar, el agente tomará los datos del ticket y del "
-                               "cliente seleccionado, sin volver a consultar Clientes_Factura. "
-                               "Los certificados se leen solo desdel equipo activo.")
-                    if not st.session_state.get("sat_puente_autorizado", False):
-                        st.info("Desbloquea el panel Control del robot SAT que aparece arriba "
-                                "para iniciar la captura desde esta app.")
-                    elif st.button("▶ Iniciar captura en SAT desde esta app",
-                                   type="primary", use_container_width=True,
-                                   key=f"sat_enviar_{pedido_sat['_ui_id']}"):
+                    clientes_fiscales = _cf_leer_base()
+                    if not clientes_fiscales:
+                        error_cliente_sat = ("La hoja Clientes_Factura está creada pero sin clientes. "
+                                             "Agrega una fila completa en Sheets y pulsa Actualizar.")
+                    else:
+                        # Preguntar expresamente en CADA pedido, sin inferir por el nombre
+                        # del ticket. Las opciones identifican al receptor por RFC y razón social.
+                        opciones_fiscales = [None] + list(range(len(clientes_fiscales)))
+                        _cf_key = f"sat_cliente_fiscal_{pedido_sat['_ui_id']}"
+                        seleccionado_fiscal = st.selectbox(
+                            "¿A qué RFC deseas emitir esta factura?", opciones_fiscales,
+                            format_func=lambda i: (
+                                "Selecciona razón social y RFC (obligatorio)" if i is None else
+                                f"{clientes_fiscales[i]['nombre_razon_social']}  |  "
+                                f"{clientes_fiscales[i]['rfc']}  |  "
+                                f"{clientes_fiscales[i]['cliente']}"
+                            ),
+                            index=0, key=_cf_key,
+                            help="El nombre del ticket puede ser distinto al del receptor fiscal. "
+                                 "Elige expresamente el RFC; la app no supone ninguno.",
+                        )
+                        registro_cliente_sat = (clientes_fiscales[seleccionado_fiscal]
+                                                if seleccionado_fiscal is not None else None)
+                        if registro_cliente_sat:
+                            st.dataframe(pd.DataFrame([{
+                                "RFC": registro_cliente_sat["rfc"],
+                                "Razón social": registro_cliente_sat["nombre_razon_social"],
+                                "Código postal": registro_cliente_sat["codigo_postal"],
+                                "Régimen fiscal": registro_cliente_sat["regimen_fiscal"],
+                                "Forma de pago": registro_cliente_sat["forma_pago"],
+                                "Método de pago": registro_cliente_sat["metodo_pago"],
+                                "Moneda": "MXN",
+                                "Uso del CFDI": registro_cliente_sat["uso_cfdi"],
+                            }]), hide_index=True, use_container_width=True)
+                            if registro_cliente_sat["errores"]:
+                                error_cliente_sat = ("Clientes_Factura fila " +
+                                    str(registro_cliente_sat["fila"]) + ": " +
+                                    "; ".join(registro_cliente_sat["errores"]))
+                        else:
+                            error_cliente_sat = "Elige el cliente fiscal antes de iniciar la factura."
+                except Exception as exc:
+                    error_cliente_sat = f"No pude leer Clientes_Factura: {exc}"
+                if error_cliente_sat:
+                    st.warning(error_cliente_sat)
+                st.caption("Si el cliente es nuevo, registra RFC, nombre fiscal, CP, régimen, "
+                           "forma, método y uso del CFDI en la hoja Clientes_Factura. Moneda: MXN. "
+                           "Pulsa Actualizar y selecciónalo aquí.")
+                tabla_factura = []
+                pendientes = [error_cliente_sat] if error_cliente_sat else []
+                for linea in pedido_sat["productos"]:
+                    nombre = str(linea[0]).strip()
+                    dato_ticket = _sat_datos_linea_ticket(linea)
+                    esperada = dato_ticket["unidad_esperada"]
+                    origen = dato_ticket["origen"]
+                    reg = sat_registros.get(_sat_normalizar_producto(nombre))
+                    clave = str(reg["clave"]) if reg else ""
+                    unidad = str(reg["unidad"]) if reg else ""
+                    if not reg:
+                        pendientes.append(f"{nombre}: no registrado en Sat")
+                    elif len(clave) != 8:
+                        pendientes.append(f"{nombre}: clave SAT faltante")
+                    if reg and not unidad:
+                        pendientes.append(f"{nombre}: unidad SAT faltante")
+                    if reg and unidad not in ("", esperada):
+                        pendientes.append(f"{nombre}: unidad Sat {unidad} ≠ {esperada}")
+                    tabla_factura.append({
+                        "Producto": nombre,
+                        "Gramos del ticket": float(dato_ticket["gramos"]) if origen in ("g", "kg") else None,
+                        "Cantidad SAT": float(dato_ticket["cantidad"]),
+                        "Unidad SAT": unidad or esperada,
+                        "Presentación": "Costal" if origen == "costal" else
+                                         ("Pieza" if origen == "pz" else "Peso"),
+                        "Precio unitario del ticket": float(dato_ticket["precio_unitario"]),
+                        "Importe del ticket": float(dato_ticket["importe"]),
+                        "Clave SAT": clave,
+                    })
+                st.dataframe(pd.DataFrame(tabla_factura), hide_index=True, use_container_width=True)
+                st.caption("Cantidad en gramos y precio unitario calculados desde el ticket generado. "
+                           "No hay que volver a capturarlos ni editarlos para facturar.")
+
+                claves_faltantes = _sat_pendientes_del_ticket(pedido_sat, sat_registros)
+                if claves_faltantes:
+                    st.warning(f"Faltan claves SAT de {len(claves_faltantes)} producto(s) de este ticket.")
+                    st.markdown("**¿Cuál es la clave SAT de cada producto pendiente?** "
+                                "Las respuestas se guardarán directamente en Sat!A:C.")
+                    with st.form(f"sat_faltantes_{pedido_sat['_ui_id']}_{sat_base['firma'][:12]}"):
+                        codigos = {}
+                        for item in claves_faltantes:
+                            key = _sat_normalizar_producto(item["producto"])
+                            codigos[key] = st.text_input(
+                                f"{item['producto']} · Unidad {item['unidad']}",
+                                value=item["clave_actual"], max_chars=8,
+                                placeholder="Clave oficial de 8 dígitos",
+                                key=f"sat_clave_pendiente_{pedido_sat['_ui_id']}_{key}")
+                        guardar_faltantes = st.form_submit_button(
+                            "💾 Registrar claves faltantes en hoja Sat", type="primary",
+                            use_container_width=True)
+                    if guardar_faltantes:
                         try:
-                            paquete = json.loads(contenido_sat.decode("utf-8"))
-                            paquete["receptor"] = _cf_datos_para_robot(registro_cliente_sat)
-                            id_nuevo = sat_cola.solicitar(_abrir_spreadsheet(), paquete)
-                            st.session_state["sat_puente_trabajo"] = id_nuevo
-                            st.success("Solicitud enviada. El robot llenará los datos fiscales "
-                                       "desde Clientes_Factura. Si el SAT cambia o falla, "
-                                       "podrás recuperarlo desde Control del robot SAT.")
+                            with st.spinner("Guardando y verificando claves en Google Sheets..."):
+                                guardados = _sat_guardar_claves_ticket(claves_faltantes, codigos)
+                            st.session_state["sat_aviso_claves_pedido"] = (
+                                f"Claves verificadas en hoja Sat: {len(claves_faltantes)} "
+                                f"({guardados} nuevos registros o cambios).")
+                            _sat_leer_base.clear()
+                            st.rerun()
                         except Exception as exc:
-                            st.error(f"No se pudo enviar el trabajo al robot: {exc}")
-                    st.caption("La captura no equivale al timbrado. El robot puede necesitar "
-                               "revisión si un dato guardado no coincide con las opciones del SAT. "
-                               "Revisa importe, impuestos y receptor antes de autorizar el CFDI.")
-                except (ValueError, ArithmeticError) as exc:
-                    st.error(str(exc))
+                            st.error(f"No se guardaron las claves: {exc}")
+                if st.session_state.get("sat_aviso_claves_pedido"):
+                    st.success(st.session_state.pop("sat_aviso_claves_pedido"))
+                if any("unidad Sat" in p for p in pendientes):
+                    st.info("Si una unidad no coincide, corrígela en Administrar claves y unidades "
+                            "o en la columna C de Sat antes de facturar.")
+                aplicar_retencion_sat = st.checkbox(
+                    "Aplicar retención ISR de 1.25% en los conceptos", value=False,
+                    key=f"sat_retencion_{pedido_sat['_ui_id']}",
+                    help="Solo cuando corresponda legalmente; no todas las operaciones llevan retención.")
+                st.warning("Configuración actual del robot: ObjetoImp 02 e IVA 0%, como el script original. "
+                           "Verifica la clasificación fiscal y las retenciones de CADA concepto antes de emitir el CFDI.")
+                bloqueantes = [p for p in pendientes if not p.endswith((": no registrado en Sat", ": clave SAT faltante", ": unidad SAT faltante"))]
+                if claves_faltantes:
+                    st.info("También puedes iniciar sin estas claves: el agente las solicitará por WhatsApp o en Seguimiento y verificará la selección antes de registrarla.")
+                if bloqueantes:
+                    st.error("No se puede preparar la factura: " + " | ".join(sorted(set(bloqueantes))))
+                else:
+                    try:
+                        contenido_sat = _sat_exportar_pedido(
+                            pedido_sat, sat_registros, aplicar_retencion_sat, permitir_faltantes=True)
+                        st.markdown("**Iniciar captura desde la app**")
+                        st.caption("Al iniciar, el agente tomará los datos del ticket y del "
+                                   "cliente seleccionado, sin volver a consultar Clientes_Factura. "
+                                   "Los certificados se leen solo desde el equipo activo.")
+                        if not _pin_sat or not st.session_state.get("sat_puente_autorizado", False):
+                            st.info("Desbloquea el control en Seguimiento "
+                                    "para iniciar la captura desde esta app.")
+                        elif st.button("▶ Iniciar captura en SAT desde esta app",
+                                       type="primary", use_container_width=True,
+                                       key=f"sat_enviar_{pedido_sat['_ui_id']}"):
+                            try:
+                                paquete = json.loads(contenido_sat.decode("utf-8"))
+                                paquete["receptor"] = _cf_datos_para_robot(registro_cliente_sat)
+                                id_nuevo = sat_cola.solicitar(_abrir_spreadsheet(), paquete)
+                                st.session_state["sat_puente_trabajo"] = id_nuevo
+                                st.success("Solicitud enviada. El robot llenará los datos fiscales "
+                                           "desde Clientes_Factura. Si el SAT cambia o falla, "
+                                           "podrás recuperarlo desde Seguimiento.")
+                            except Exception as exc:
+                                st.error(f"No se pudo enviar el trabajo al robot: {exc}")
+                        st.caption("La captura no equivale al timbrado. El robot puede necesitar "
+                                   "revisión si un dato guardado no coincide con las opciones del SAT. "
+                                   "Revisa importe, impuestos y receptor antes de autorizar el CFDI.")
+                    except (ValueError, ArithmeticError) as exc:
+                        st.error(str(exc))
 
 
 # Actualización masiva de costos a partir de la tabla de compras.
@@ -8400,8 +8449,6 @@ def escribir_costos_masivos(modalidad, cambios):
     st.session_state['costos_dict'] = costos
     for clave in ('preview_pedidos', 'factura_preview_pedidos', 'catalogo_generado', 'compra_exportacion'):
         st.session_state.pop(clave, None)
-    st.session_state['pegar_reset_count'] = st.session_state.get('pegar_reset_count', 0) + 1
-    st.session_state['factura_reset_count'] = st.session_state.get('factura_reset_count', 0) + 1
     return None
 
 
