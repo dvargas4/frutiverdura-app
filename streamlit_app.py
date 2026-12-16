@@ -50,7 +50,72 @@ DOMICILIO_EMISOR_PREDETERMINADO = {
     "lugar": "Tlalpan, Ciudad de México",
     "cp": "14370",
 }
-SPREADSHEET_URL = "https://docs.google.com/spreadsheets/d/1J3-J_evoyTJcLP94GwixduwD-wFv3zuMjAQX_oBrcPQ/edit"
+DEST = dict(st.secrets.get("sheets_v8", {}))
+GROUPS = {
+    'CATALOGOS': ['PRECIOS','DOS V','NEGOCIOS','Sat','Clientes_Factura'],
+    'COMERCIAL': ['HISTORICO_TICKETS','HISTORICO_PRODUCTOS'],
+    'SAT': ['Sat_Cola','Sat_Vistas','Sat_Previas_PDF'],
+    'AGENTES': ['Sat_Agentes','Sat_Equipos'],
+}
+
+if set(DEST) != set(GROUPS) or len(set(DEST.values())) != 4 or not all(DEST.values()):
+    st.error("Configura los cuatro archivos distintos de sheets_v8 en Secrets.")
+    st.stop()
+
+class SheetsV8:
+    """Abre cada libro bajo demanda. Nunca usa el original como respaldo."""
+    def __init__(self, client):
+        self.client = client
+        self.books = {}
+
+    def book(self, title):
+        if title.startswith("Sat_R_") or title == "Sat_Archivos":
+            title = "Sat_Cola"
+        if title == "Sat_Bloqueo_Activo":
+            title = "Sat_Equipos"
+        for key, titles in GROUPS.items():
+            if title in titles:
+                if key not in self.books:
+                    self.books[key] = self.client.open_by_key(DEST[key])
+                return self.books[key]
+        raise ValueError("Pestaña V8 desconocida: " + title)
+
+    def worksheet(self, title):
+        return self.book(title).worksheet(title)
+
+    def add_worksheet(self, title, **kwargs):
+        return self.book(title).add_worksheet(title=title, **kwargs)
+
+    def del_worksheet(self, worksheet):
+        return self.book(worksheet.title).del_worksheet(worksheet)
+
+    def batch_update(self, body):
+        first = body["requests"][0]
+        if "addSheet" in first:
+            target = first["addSheet"]["properties"]["title"]
+        elif "deleteSheet" in first or "addNamedRange" in first:
+            # Solo sat_coord libera bloqueos y reserva comandos.
+            target = "Sat_Equipos"
+        else:
+            raise ValueError("Lote V8 sin destino")
+        return self.book(target).batch_update(body)
+
+    def values_get(self, rango):
+        return self.book(rango.split("!")[0].strip("'")).values_get(rango)
+
+    def values_update(self, rango, **kwargs):
+        return self.book(rango.split("!")[0].strip("'")).values_update(rango, **kwargs)
+
+    def values_batch_get(self, ranges):
+        books = {self.book(r.split("!")[0].strip("'")).id for r in ranges}
+        if len(books) != 1:
+            raise ValueError("Lectura entre libros")
+        return self.book(ranges[0].split("!")[0].strip("'")).values_batch_get(ranges)
+
+    def fetch_sheet_metadata(self, **kwargs):
+        return self.book("Sat_Equipos").fetch_sheet_metadata(**kwargs)
+
+
 
 # Índices de columna desde cero. Cada modalidad consulta una sola pestaña.
 CATALOGOS = {
@@ -259,7 +324,7 @@ def cargar_catalogo_gsheets(modalidad):
         scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"],
     )
     client = gspread.authorize(creds)
-    sheet = client.open_by_url(SPREADSHEET_URL).worksheet(config["hoja"])
+    sheet = SheetsV8(client).worksheet(config["hoja"])
     valores = sheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
     return catalogo_desde_filas(valores[1:], modalidad, valores[0] if valores else [])
 
@@ -342,7 +407,7 @@ def _abrir_spreadsheet():
         scopes=["https://www.googleapis.com/auth/spreadsheets"],
     )
     client = gspread.authorize(creds)
-    return client.open_by_url(SPREADSHEET_URL)
+    return SheetsV8(client)
 
 
 
@@ -412,7 +477,7 @@ def guardar_producto_en_hoja(modalidad, nombre, costo, precio, unidad="kg", gram
     celdas[indices_headers.index("UNIDAD")] = {"userEnteredValue": {"stringValue": unidad}}
     celdas[indices_headers.index("GRAMOS_POR_UNIDAD")] = {"userEnteredValue": {"numberValue": gramos_por_unidad}}
     try:
-        ss.batch_update({"requests": [{"appendCells": {
+        ss.book(config["hoja"]).batch_update({"requests": [{"appendCells": {
             "sheetId": ws.id, "rows": [{"values": celdas}], "fields": "userEnteredValue",
         }}]})
     except Exception as error:
@@ -673,7 +738,7 @@ def guardar_pedidos_en_historico(pedidos):
         error_escritura = None
         if solicitudes:
             try:
-                ss.batch_update({"requests": solicitudes})
+                ss.book("HISTORICO_TICKETS").batch_update({"requests": solicitudes})
             except Exception as error:
                 error_escritura = error
         # Incluso si la respuesta de escritura se perdió, intentar confirmar leyendo.
@@ -2692,7 +2757,7 @@ with st.sidebar:
 # Main: tabs
 # ============================
 st.title("Frutiverdura a Domicilio")
-st.caption(f"Lista activa: {st.session_state['catalogo_activo']} · "
+st.caption(f"V8 · Lista activa: {st.session_state['catalogo_activo']} · "
     f"Hoja: {CATALOGOS[st.session_state['catalogo_activo']]['hoja']}")
 
 catalogo_disponible = (st.session_state.get("catalogo_cargado") == st.session_state["catalogo_activo"]
@@ -8414,3 +8479,4 @@ def panel_costos_masivos():
 
 with tab_costos_masivos:
     panel_costos_masivos()
+
