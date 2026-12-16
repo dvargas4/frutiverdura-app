@@ -360,10 +360,10 @@ def cambiar_catalogo_activo():
     if anterior in CATALOGOS:
         sesiones[anterior] = {k: deepcopy(estado[k]) for k in list(estado) if _es_borrador_lista(k)}
     conservar = {"selector_catalogo", "catalogo_activo", "sesiones_catalogo",
-                 "emisor_remision", "config_envio_negocios", "sat_puente_autorizado",
+                 "emisor_remision", "config_envio_negocios", "bluefy_ids_ya_enviados", "bluefy_ids_trabajo", "sat_puente_autorizado",
                  "sat_puente_trabajo", "sat_control_remoto_trabajo"}
     for k in list(estado):
-        if k not in conservar and not k.startswith("remision_emisor_"):
+        if k not in conservar and not k.startswith(("remision_emisor_", "copia_bluefy_")):
             del estado[k]
     estado["catalogo_activo"] = nuevo
     estado.update(sesiones.pop(nuevo, {}))
@@ -1145,6 +1145,161 @@ def mostrar_resumen_factura(productos):
     a.metric("Costo ajustado", f"${totales['subtotal_costo']:,.2f}")
     b.metric("Venta final", f"${totales['nuevo_total']:,.2f}")
     c.metric("Utilidad", f"${totales['utilidad']:,.2f}")
+
+
+def _hora_ticket_cdmx(fecha, ahora=None):
+    zona = pytz.timezone(ZONA_HORARIA)
+    instante = (ahora or datetime.now(zona)).astimezone(zona)
+    return {"fecha_custom": f"{fecha:%Y-%m-%d} {instante:%H:%M}",
+            "fecha_emision": instante.strftime("%Y-%m-%d %H:%M")}
+
+
+def _fecha_solicitud_mx(valor):
+    try:
+        origen = datetime.strptime(valor, "%Y-%m-%dT%H:%M:%SZ")
+        return pytz.utc.localize(origen).astimezone(pytz.timezone(ZONA_HORARIA)).strftime("%d/%m/%Y %H:%M CDMX")
+    except (ValueError, TypeError):
+        return str(valor or "")
+
+
+def _alta_cliente_fiscal(ss, datos):
+    ws = ss.worksheet(CLIENTES_FACTURA_HOJA)
+    tabla = ws.get_all_values(value_render_option="FORMATTED_VALUE")
+    actuales = _cf_parsear_filas(tabla)
+    fila = [str(v).strip() for v in datos]
+    if len(fila) != 9 or not all(fila) or any(v.startswith(("=", "+", "-", "@")) or "\n" in v for v in fila):
+        raise ValueError("Completa los datos del cliente. No se admiten fórmulas.")
+    fila[1] = fila[1].upper()
+    nuevo = _cf_parsear_filas([tabla[0], fila])[0]
+    if nuevo["errores"]:
+        raise ValueError(" · ".join(nuevo["errores"]))
+    def coincide(r):
+        return r["rfc"] == nuevo["rfc"] and r["normalizado"] == nuevo["normalizado"]
+    if any(coincide(r) for r in actuales):
+        raise ValueError("Este nombre y RFC ya existen. Selecciona el registro existente.")
+    _cf_leer_base.clear()
+    try:
+        ws.append_row(fila, value_input_option="RAW", insert_data_option="INSERT_ROWS", table_range="A:I")
+        verificados = _cf_parsear_filas(ws.get_all_values(value_render_option="FORMATTED_VALUE"))
+        filas = [r for r in verificados if coincide(r)]
+        if len(filas) != 1 or _cf_datos_para_robot(filas[0]) != _cf_datos_para_robot(nuevo):
+            raise ValueError("Lectura distinta")
+    except Exception as exc:
+        raise RuntimeError("Alta sin confirmar. Consulta Clientes_Factura antes de reintentar.") from exc
+    finally:
+        _cf_leer_base.clear()
+
+
+def _form_cliente_sat():
+    with st.expander("Registrar cliente fiscal", expanded=_ruta_sat=="cliente"):
+        st.caption("Se guarda en Clientes_Factura. Verifica los datos con el cliente antes de guardar.")
+        with st.form("alta_cliente_fiscal_v81", clear_on_submit=False):
+            nombre = st.text_input("Cliente o nombre comercial")
+            rfc = st.text_input("RFC del receptor", max_chars=13)
+            razon = st.text_input("Nombre o razón social fiscal")
+            cp = st.text_input("Código postal fiscal", max_chars=5)
+            regimen = st.text_input("Régimen fiscal del receptor")
+            forma = st.text_input("Forma de pago")
+            metodo = st.selectbox("Método de pago", ["", "PUE", "PPD"])
+            uso = st.text_input("Uso del CFDI")
+            st.caption("Moneda MXN")
+            guardar = st.form_submit_button("Guardar cliente en el catálogo")
+        if guardar:
+            try:
+                _alta_cliente_fiscal(_abrir_spreadsheet(), [nombre,rfc,razon,cp,regimen,forma,metodo,"MXN",uso])
+            except Exception as exc:
+                st.error(str(exc))
+            else:
+                st.success("Cliente registrado. Selecciona el receptor en Nueva factura.")
+
+
+def _zip_cfdi(documentos, trabajo):
+    salida = io.BytesIO()
+    with zipfile.ZipFile(salida, "w", zipfile.ZIP_DEFLATED) as z:
+        for tipo in ("XML", "PDF"):
+            datos = documentos[tipo]["bytes"]
+            sat_cola._validar_archivo_fiscal(tipo, datos)
+            if tipo == "PDF" and b"%%EOF" not in datos[-2048:]:
+                raise ValueError("PDF incompleto")
+            z.writestr(f"CFDI_{trabajo[:12]}.{tipo.lower()}", datos)
+    return salida.getvalue()
+
+
+def _entregar_documentos(documentos, trabajo):
+    if not {"XML","PDF"} <= documentos.keys():
+        return
+    try:
+        contenido = _zip_cfdi(documentos, trabajo)
+    except Exception:
+        st.warning("Documentos incompletos. Revisa los archivos en el SAT.")
+        return
+    st.download_button("Descargar XML y PDF juntos", contenido, file_name=f"CFDI_{trabajo[:12]}.zip",
+                       mime="application/zip",key="zip_cfdi_"+trabajo)
+    st.caption("Los agentes V8.1 solo adjuntan documentos al grupo CA configurado. Verifica la entrega en WhatsApp antes de reenviar.")
+    with st.expander("Reenviar al grupo CA"):
+        st.caption("Con el agente conectado, envía este comando desde el grupo CA. No vuelvas a timbrar.")
+        st.code(f"!reenviar {trabajo[:12]} CONFIRMAR",language=None)
+
+
+def control_vista(ss, jid, accion):
+    """Dos transiciones reversibles. No emite, elimina ni libera reservas."""
+    import re
+    import sat_coord
+    if not re.fullmatch('[0-9a-f]{32}',jid) or accion not in ('PAUSAR','REANUDAR'):
+        raise ValueError("Acción no permitida.")
+    lock = sat_coord.bloqueo(ss)
+    if not lock or lock['job'] != jid:
+        raise ValueError("No hay sesión reservada para esta solicitud.")
+    if not any(r['active'] and r['instance']==lock['instance'] and r['role']==lock['role']
+               and r['job']==jid for r in sat_coord.estado(ss)):
+        raise ValueError("El equipo propietario no tiene una sesión activa confirmada.")
+    ws=ss.worksheet("Sat_Cola")
+    celda=ws.find(jid,in_column=1)
+    if not celda: raise ValueError("No existe la solicitud.")
+    fila=ws.row_values(celda.row)
+    origen='REVISION_MOVIL' if accion=='PAUSAR' else 'VISTA_PAUSADA'
+    if len(fila)<8 or fila[0]!=jid or fila[2]!=origen or fila[4] or "V8.1" not in fila[6]:
+        raise ValueError("Actualiza el estado. Acción incompatible, pendiente o agente anterior.")
+    ws.update_cell(celda.row,5,accion)
+
+
+def _solicitudes_filtradas(historial, texto):
+    q = texto.strip().casefold()
+    return [r for r in historial if r.get("id") and (not q or
+        any(q in str(r.get(k,"")).casefold() for k in ("folio","cliente","id","estado")) or
+        q in _fecha_solicitud_mx(r.get("creado")).casefold())]
+
+
+def _evitar_duplicado_sat(ss, paquete):
+    folio = paquete["pedido"].get("folio_remision","").strip()
+    if not folio:
+        raise ValueError("Falta el folio de remisión.")
+    for fila in sat_cola.recientes(ss,maximo=2**31-1):
+        if fila["folio"]==folio and fila["estado"]!="CANCELADO":
+            raise ValueError("Ya existe la solicitud "+fila["id"][:12]+" para este folio. Abre Seguimiento y verifica su estado antes de continuar.")
+
+
+def _panel_solicitud_v81(estado, jid):
+    fase = estado["estado"]
+    st.caption(f"Solicitud {jid[:12]} · Actualizada {_fecha_solicitud_mx(estado.get('actualizado'))}")
+    if fase in ("BORRADOR_GUARDADO_REINICIO","CERRADO_SIN_BORRAR","CERRADO_SIN_XML","FINALIZADO_PDF_PENDIENTE","CANCELACION_NO_CONFIRMADA"):
+        st.warning("Revisa primero el portal SAT. No crees otra captura ni repitas el sellado sin verificar el estado.")
+    if fase in ("BORRADOR_GUARDADO_REINICIO","CERRADO_SIN_BORRAR"):
+        st.info("La sesión original terminó. Retoma el borrador en Comprobantes no certificados con el mismo emisor y verifica su ID.")
+    if fase in ("FINALIZADO","FINALIZADO_PDF_PENDIENTE","CERRADO_SIN_XML","RESULTADO_SELLO","BORRADOR_GUARDADO_REINICIO","CERRADO_SIN_BORRAR","CANCELACION_NO_CONFIRMADA"):
+        with st.expander("Recuperación y cancelación en el SAT"):
+            st.write("Para recuperar un CFDI emitido, consulta su UUID en el portal. Para cancelarlo, solicita la cancelación con el motivo correspondiente y conserva el acuse. Comprueba el estado final antes de darlo por cancelado.")
+            st.link_button("Abrir Factura electrónica del SAT", "https://www.sat.gob.mx/portal/public/tramites/factura-electronica")
+    if fase == "VISTA_PAUSADA":
+        st.info("Para borrar este borrador, reanuda la vista y confirma el identificador en Eliminar. La pausa no cancela el pedido.")
+    if fase in ("REVISION_MOVIL","VISTA_PAUSADA") and "V8.1" in estado.get("paso",""):
+        pausada = fase=="VISTA_PAUSADA"
+        st.caption("La pausa mantiene ocupado el equipo y depende de que la sesión del SAT siga abierta. No cierres el navegador.")
+        if st.button("Reanudar vista previa" if pausada else "Pausar vista previa",
+                     key="pausa_"+jid+fase,disabled=bool(estado.get("comando"))):
+            control_vista(_abrir_spreadsheet(),jid,"REANUDAR" if pausada else "PAUSAR")
+            _sat_limpiar_cache_control()
+            st.rerun()
 
 
 def preparar_remision(pedido):
@@ -2758,7 +2913,7 @@ with st.sidebar:
         st.success(st.session_state.pop("aviso_producto_guardado"))
     if st.session_state.get("ultima_lectura_catalogo"):
         st.caption("Última carga de la lista · " + st.session_state.ultima_lectura_catalogo)
-    st.caption("Cada lista conserva sus tickets, gastos y textos de pedido mientras esta sesión siga abierta.")
+    st.caption("Horarios de CDMX · Cada lista conserva sus tickets, gastos y textos de pedido durante esta sesión.")
 
     st.divider()
     st.subheader("Sesión")
@@ -2768,6 +2923,7 @@ with st.sidebar:
         _confirmar_limpieza = st.button("Borrar datos de " + modalidad, type="secondary")
     if _confirmar_limpieza:
         st.session_state.pop("confirmar_recarga", None)
+        st.session_state.pop("respaldo_v81", None)
         st.session_state.pedidos = []
         st.session_state.productos_actuales = []
         st.session_state.gastos_sesion = []
@@ -2783,16 +2939,26 @@ with st.sidebar:
 # Main: tabs
 # ============================
 st.title("Frutiverdura a Domicilio")
-st.caption(f"V8 · Lista activa: {st.session_state['catalogo_activo']} · "
+st.caption(f"V8.1 · Lista activa: {st.session_state['catalogo_activo']} · "
     f"Hoja: {CATALOGOS[st.session_state['catalogo_activo']]['hoja']}")
 
 catalogo_disponible = (st.session_state.get("catalogo_cargado") == st.session_state["catalogo_activo"]
                       and bool(st.session_state.precios_dict)
                       and set(st.session_state.precios_dict) == set(st.session_state.costos_dict))
 
-tab_pegar, tab_factura, tab_modificar, tab_resumen, tab_analisis, tab_mayoreo, tab_catalogo, tab_sat, tab_costos_masivos = st.tabs(
+def _pestanas_v81(lista, destino=None):
+    import inspect
+    if destino in lista and "default" in inspect.signature(st.tabs).parameters:
+        return st.tabs(lista, default=destino)
+    return st.tabs(lista)
+
+
+_ruta_sat = str(st.query_params.get("sat","")).lower()
+_rutas_sat = {"cliente":"Nueva factura","nueva":"Nueva factura","productos":"Productos","seguimiento":"Seguimiento"}
+tab_pegar, tab_factura, tab_modificar, tab_resumen, tab_analisis, tab_mayoreo, tab_catalogo, tab_sat, tab_costos_masivos = _pestanas_v81(
     ["Tickets sin factura", "Factura", "✏️ Modificar", "📊 Resumen y Descarga",
-     "📈 Análisis de clientes", "🛒 Lista de compra", "🛍️ Catálogo", "🧾 Facturación SAT", "💲 Actualizar costos"]
+     "📈 Análisis de clientes", "🛒 Lista de compra", "🛍️ Catálogo", "🧾 Facturación SAT", "💲 Actualizar costos"],
+    "🧾 Facturación SAT" if _ruta_sat in _rutas_sat else None
 )
 
 
@@ -3861,7 +4027,7 @@ Laura Canales
                             "lleva_envio": ped["lleva_envio"],
                             "descuento": descuento_aplicar,
                             "productos": productos_finales,
-                            "fecha_custom": fecha_pedido.strftime("%Y-%m-%d %H:%M"),
+                            **_hora_ticket_cdmx(fecha_pedido),
                             **totales,
                         }
                         preparar_remision(pedido)
@@ -4248,7 +4414,7 @@ Laura Canales
                             "lleva_envio": ped["lleva_envio"],
                             "descuento": descuento_aplicar,
                             "productos": productos_finales,
-                            "fecha_custom": fecha_pedido.strftime("%Y-%m-%d %H:%M"),
+                            **_hora_ticket_cdmx(fecha_pedido),
                             **totales,
                         }
                         preparar_remision(pedido)
@@ -4536,7 +4702,114 @@ with tab_modificar:
 # ============================
 # Tab 4: Resumen
 # ============================
+def _respaldo_impresion(pedidos, indices):
+    import hashlib
+    if not 1 <= len(indices) <= 60:
+        raise ValueError("Selecciona entre 1 y 60 tickets por respaldo.")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for i in indices:
+            p = deepcopy(pedidos[i])
+            tipo = "remision" if p.get("tipo")=="factura" else "ticket"
+            base = f"{i+1:04d}_{tipo}"
+            for nombre, generar in (("original.png",generar_ticket_png),
+                                     ("termico.png",generar_ticket_termico_png),
+                                     ("termico.pdf",generar_ticket_termico_pdf)):
+                datos = generar(p)
+                if len(datos)>12_000_000 or buf.tell()+len(datos)>45_000_000:
+                    raise ValueError("Selecciona menos tickets para este respaldo.")
+                z.writestr(f"{base}_{hashlib.sha256(datos).hexdigest()[:16]}_{nombre}",datos)
+    return buf.getvalue()
+
+
+def _leer_respaldo(contenido):
+    """Lee solo imágenes y PDF en memoria. No extrae rutas ni importa pedidos."""
+    import hashlib, re
+    if len(contenido)>46_000_000:
+        raise ValueError("Archivo demasiado grande.")
+    with zipfile.ZipFile(io.BytesIO(contenido)) as z:
+        infos = z.infolist()
+        if not 1 <= len(infos)<=180 or sum(x.file_size for x in infos)>80_000_000:
+            raise ValueError("El respaldo supera el límite.")
+        docs={}
+        for item in infos:
+            m=re.fullmatch(r"(\d{4}_(?:ticket|remision))_([0-9a-f]{16})_(original\.png|termico\.(?:png|pdf))",item.filename)
+            if not m or item.file_size>12_000_000 or item.flag_bits & 1:
+                raise ValueError("El ZIP no corresponde a un respaldo V8.1.")
+            nombre=m[1]+"_"+m[3]
+            data=z.read(item)
+            if nombre in docs or hashlib.sha256(data).hexdigest()[:16]!=m[2]:
+                raise ValueError("Copia incompleta o repetida.")
+            if nombre.endswith(".png"):
+                if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError("PNG incorrecto.")
+                with Image.open(io.BytesIO(data)) as im:
+                    if im.width*im.height>25_000_000: raise ValueError("Imagen demasiado grande.")
+                    im.verify()
+            elif not data.startswith(b"%PDF-") or b"%%EOF" not in data[-2048:]:
+                raise ValueError("PDF incompleto.")
+            docs[nombre]=data
+        return docs
+
+
+def _recuperar_impresiones():
+    with st.expander("Recuperar tickets de un respaldo"):
+        st.caption("Usa un ZIP de respaldo generado aquí. Las copias se recuperan sin recalcular, registrar ventas ni enviar nada a la impresora.")
+        fichero=st.file_uploader("Respaldo de impresión V8.1",type=["zip"],key="ticket_importar_v81")
+        if fichero is not None:
+            try:
+                docs=_leer_respaldo(fichero.getvalue())
+            except Exception:
+                st.error("No pude validar el ZIP. Usa el archivo de respaldo original, sin modificar.")
+                return
+            nombre=st.selectbox("Copia a recuperar",list(docs))
+            mime="image/png" if nombre.endswith(".png") else "application/pdf"
+            if mime=="image/png":
+                st.image(docs[nombre],width=320)
+            st.download_button("Descargar copia exacta",docs[nombre],nombre,mime,key="copia_v81")
+
+
+def _panel_impresion(pedidos, indices):
+    with st.expander("Respaldar o reimprimir la selección"):
+        st.caption("El ZIP incluye el original con costos y las copias térmicas. Guárdalo en privado. Para reimprimir sin Bluefy usa el PDF térmico.")
+        if st.button("Preparar respaldo",disabled=not indices,key="preparar_zip_v81"):
+            try:
+                st.session_state["respaldo_v81"] = (_respaldo_impresion(pedidos,indices),datetime.now(pytz.timezone(ZONA_HORARIA)).strftime("%Y%m%d_%H%M%S"))
+            except Exception as exc:
+                st.session_state.pop("respaldo_v81",None)
+                st.error(str(exc))
+        if "respaldo_v81" in st.session_state:
+            datos,fecha=st.session_state["respaldo_v81"]
+            st.download_button("Descargar respaldo preparado · "+fecha,datos,"tickets_"+fecha+".zip","application/zip")
+        enviados=st.session_state.get("bluefy_ids_ya_enviados",{})
+        candidatos=[i for i in indices if f"{pedidos[i].get('_ui_id')}:{pedidos[i].get('_ui_revision',0)}" in enviados]
+        if not candidatos:
+            return
+        elegido=st.selectbox("Reimprimir un ticket enviado",candidatos,format_func=lambda i:f"{i+1} · {pedidos[i]['cliente']}")
+        origen=pedidos[elegido]
+        version=f"{origen['_ui_id']}:{origen.get('_ui_revision',0)}"
+        st.caption("La recepción en Bluefy no confirma la salida en papel. Revisa la impresora antes de pedir otra copia.")
+        clave="copia_bluefy_"+version
+        if st.button("Preparar otra copia en Bluefy",key="preparar_"+version):
+            st.session_state.setdefault(clave,uuid4().hex)
+        if clave in st.session_state:
+            copia=deepcopy(origen)
+            copia["_ui_id"]=st.session_state[clave]
+            if st.button("Confirmar una copia adicional",key="confirmar_"+copia["_ui_id"]):
+                try:
+                    n,msg=_bluefy_enviar_seleccionados([copia],[0])
+                except Exception:
+                    st.warning("Sin confirmación. Comprueba Bluefy antes de reintentar. Se conserva el identificador de copia.")
+                else:
+                    st.session_state.pop(clave,None)
+                    st.info(msg)
+            if st.button("Cerrar sin otro envío",key="cerrar_"+version):
+                st.session_state.pop(clave,None)
+                st.rerun()
+
+
 with tab_resumen:
+    _recuperar_impresiones()
     if not catalogo_disponible:
         st.warning("Primero carga el catálogo desde el panel lateral para utilizar esta sección.")
     else:
@@ -4660,6 +4933,7 @@ with tab_resumen:
             st.caption("Marca los clientes que quieres imprimir directamente desde Bluefy.")
             indices_impresos = seleccionar_tickets_impresos(pedidos)
             _bluefy_widget_envio(pedidos, indices_impresos)
+            _panel_impresion(pedidos, indices_impresos)
 
             # Exportaciones de 58 mm para Print Fast: conservar funciones, ocultar UI.
             if MOSTRAR_DESCARGAS_PRINT_FAST:
@@ -7304,6 +7578,24 @@ def _cf_leer_base():
     return _cf_leer_directo()
 
 
+def _cf_version_clientes(registros):
+    """Cambia la identidad del selector si varían las filas o su orden."""
+    import hashlib
+    datos = json.dumps(registros, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(datos.encode("utf-8")).hexdigest()
+
+
+def _cf_confirmar_receptor(seleccion):
+    """Comprueba el receptor visible contra Sheets justo antes de encolar."""
+    esperado = _cf_datos_para_robot(seleccion)
+    actuales = _cf_leer_directo()
+    for registro in actuales:
+        if not registro.get("errores") and _cf_datos_para_robot(registro) == esperado:
+            return esperado
+    _cf_leer_base.clear()
+    raise ValueError("Los datos del receptor cambiaron. Actualiza Clientes_Factura y vuelve a seleccionar el RFC.")
+
+
 def _cf_datos_para_robot(registro):
     """Valores validados que viajarán una sola vez con los datos del ticket."""
     if not registro or registro.get("errores"):
@@ -7702,7 +7994,7 @@ def _sat_exportar_pedido(pedido, registros_sat, retener_isr, permitir_faltantes=
 # La caché se invalida al pulsar Actualizar y al emitir una orden al robot.
 @st.cache_data(ttl=35, show_spinner=False)
 def _sat_historial_control_cache():
-    return sat_cola.recientes(_abrir_spreadsheet(), maximo=20)
+    return sat_cola.recientes(_abrir_spreadsheet(), maximo=2**31-1)
 
 
 @st.cache_data(ttl=15, show_spinner=False)
@@ -7736,8 +8028,9 @@ def _sat_limpiar_cache_control():
 with tab_sat:
     _sat_resumen = st.container()
     _sat_alertas = st.container()
-    _seguimiento, _preparar, _productos, _ajustes = st.tabs(
-        ["Seguimiento", "Nueva factura", "Productos", "Ajustes"]
+    _seguimiento, _preparar, _productos, _ajustes = _pestanas_v81(
+        ["Seguimiento", "Nueva factura", "Productos", "Ajustes"],
+        _rutas_sat.get(_ruta_sat) if st.session_state.get("sat_puente_autorizado") else "Seguimiento"
     )
     with _seguimiento:
         try:
@@ -7768,6 +8061,9 @@ with tab_sat:
                 _sat_limpiar_cache_control()
                 st.rerun()
             with _ajustes:
+                with st.expander("Comandos de WhatsApp · agentes V8.1"):
+                    st.write("Usa !resumen, !facturas o !factura ID. Para un trabajo activo usa !vista ID, !pausar ID, !reanudar ID o !recuperar ID. Para los documentos usa !archivos ID.")
+                    st.caption("!cliente, !nueva y !productos abren la app. !reenviar ID CONFIRMAR reenvía al grupo CA los archivos oficiales recuperados. !clave usa el ID de pregunta. La autorización para sellar, los datos del cliente y el borrado se confirman fuera del grupo.")
                 st.markdown("**Equipos y prioridad**")
                 try:
                     _ss_ag = _abrir_spreadsheet()
@@ -7799,13 +8095,13 @@ with tab_sat:
                         st.caption("Usa un nombre único y una cuenta que pertenezca al grupo. Solo se enviará al tipo de destinatario seleccionado.")
                         _wa_replies=st.checkbox("Aceptar respuestas a preguntas SAT desde el grupo (Diego e Iván)",value=_cfg_wa.get("replies",False))
                         st.caption("Respuestas numeradas con código único. Solo se aceptan remitentes cuyo teléfono se pueda verificar. Los datos fiscales del receptor y el timbrado permanecen en la app.")
-                        _wa_remote=st.checkbox("Permitir !estado y !reiniciar desde el grupo (Diego e Iván)",value=_cfg_wa.get("remote",False))
+                        _wa_remote=st.checkbox("Permitir comandos de estado, vista y recuperación en el grupo (incluye reinicio donde esté disponible)",value=_cfg_wa.get("remote",False))
                         st.caption("Reinicio del equipo conectado si está libre o en Vista Previa, previa verificación del borrador SAT. Nunca durante captura o timbrado. Ejemplo: !reiniciar DIEGO-MAC")
                         _wa_events=st.multiselect("Eventos a notificar",list(sat_coord.EVENTOS),default=[e for e in _cfg_wa.get('events',[]) if e in sat_coord.EVENTOS],format_func=lambda e:sat_coord.EVENTOS[e])
                         if st.form_submit_button("Guardar configuración WhatsApp"):
                             sat_coord.guardar_config(_ss_ag,{'enabled':_wa_on,'destination_type':_wa_tipo,'number':_wa_num.strip(),'group':_wa_grupo.strip(),'events':_wa_events,'replies':_wa_replies,'remote':_wa_remote})
                             st.success("Configuración guardada. Se aplicará en el próximo ciclo del agente.")
-                    st.caption("Los avisos usan mensajes conversacionales del agente identificado por equipo y propietario. Selecciona Captura iniciada para recibir el saludo inicial. WhatsApp Web no es obligatorio para facturar. La entrega no se garantiza.")
+                    st.caption("Los archivos fiscales se limitan al grupo CA configurado. Los avisos usan mensajes conversacionales del agente identificado por equipo y propietario. Selecciona Captura iniciada para recibir el saludo inicial. WhatsApp Web no es obligatorio para facturar. La entrega no se garantiza.")
                 except Exception as _err_ag:
                     _sat_alertas.warning(f"Panel de agentes no disponible: {_err_ag}. El control SAT continúa.")
             if _actualizar_sat.button("Actualizar estado", key="sat_control_remoto_refrescar", use_container_width=True):
@@ -7815,24 +8111,43 @@ with tab_sat:
             except Exception as _exc:
                 _historial_sat = []
                 st.warning(f"No se pudo consultar Sat_Cola: {_exc}")
-            if not _historial_sat:
+            if st.session_state.pop("sat_mostrar_nuevo",False):
+                st.session_state.pop("busca_sat_v81",None)
+                st.session_state.pop("sat_control_remoto_trabajo",None)
+            if "busca_sat_v81" not in st.session_state and _ruta_sat=="seguimiento":
+                _ref_url = str(st.query_params.get("ref",""))
+                if re.fullmatch("[a-fA-F0-9]{12}",_ref_url):
+                    st.session_state["busca_sat_v81"] = _ref_url
+            _busca_sat = st.text_input("Buscar solicitud", placeholder="ID, cliente, folio, estado o fecha CDMX", key="busca_sat_v81")
+            _historial_sat = _solicitudes_filtradas(_historial_sat, _busca_sat)
+            if _busca_sat and not _historial_sat:
+                st.info("No hay coincidencias. Borra el filtro para ver todas las solicitudes.")
+            elif not _historial_sat:
                 st.info("Sin solicitudes disponibles en este momento. Si hubo un error 429, espera un minuto y pulsa Actualizar estado.")
             else:
-                _ids_sat = [r["id"] for r in _historial_sat]
+                _por_id = {r["id"]: r for r in _historial_sat}
+                _ids_sat = list(_por_id)
+                if len(_por_id)!=len(_historial_sat):
+                    st.error("Hay identificadores duplicados. Revisa Sat_Cola antes de continuar.")
+                    st.stop()
+                def _etiqueta_solicitud(jid):
+                    h = _por_id[jid]
+                    return f"{jid[:12]} · {h['folio'] or h['cliente']} · {h['estado']} · {_fecha_solicitud_mx(h['creado'])}"
                 _id_act_sat = st.session_state.get("sat_puente_trabajo")
                 if _id_act_sat not in _ids_sat:
                     _id_act_sat = _ids_sat[0]
                 _id_act_sat = st.selectbox(
                     "Selecciona una solicitud", _ids_sat,
                     index=_ids_sat.index(_id_act_sat),
-                    format_func=lambda jid: next(
-                        (f"{h['folio'] or h['cliente'] or jid[:8]} · {h['estado']} · {h['creado']}"
-                         for h in _historial_sat if h["id"] == jid), jid),
+                    format_func=_etiqueta_solicitud,
                     key="sat_control_remoto_trabajo",
                 )
                 st.session_state["sat_puente_trabajo"] = _id_act_sat
                 try:
                     _estado_sat = _sat_estado_control_cache(_id_act_sat)
+                    _panel_solicitud_v81(_estado_sat, _id_act_sat)
+                    if _estado_sat["estado"]=="ERROR_PAUSADO" and _estado_sat["paso"]=="PDF Vista Previa":
+                        st.warning("Problema al obtener o verificar el PDF. No repitas el guardado ni autorices el sellado.")
                     if _estado_sat["estado"] == "PREGUNTA_SAT":
                         _sat_alertas.warning("El SAT necesita una respuesta. Abre Seguimiento.")
                     elif _estado_sat["estado"] == "REVISION_MOVIL":
@@ -7848,7 +8163,7 @@ with tab_sat:
                     # La captura del SAT es distinta del ticket calculado localmente.
                     # La contraseña de timbrado se verifica EXCLUSIVAMENTE en Streamlit.
                     _vista_sat = None
-                    if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML", "BORRADOR_GUARDADO_REINICIO"):
+                    if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "CERRADO_SIN_XML", "BORRADOR_GUARDADO_REINICIO", "CERRADO_SIN_BORRAR", "VISTA_PAUSADA", "CANCELACION_NO_CONFIRMADA"):
                         st.markdown("#### Vista previa del SAT")
                         try:
                             _vista_sat = _sat_vista_control_cache(_id_act_sat)
@@ -7872,7 +8187,7 @@ with tab_sat:
                         # PDF original descargado al pulsar Vista Previa en el SAT.
                         # Distinto del PDF oficial posterior al timbrado.
                         _pdf_previa = None
-                        if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "BORRADOR_GUARDADO_REINICIO"):
+                        if _estado_sat["estado"] in ("REVISION_MOVIL", "RESULTADO_SELLO", "FINALIZADO", "FINALIZADO_PDF_PENDIENTE", "BORRADOR_GUARDADO_REINICIO", "CERRADO_SIN_BORRAR", "VISTA_PAUSADA", "CANCELACION_NO_CONFIRMADA"):
                             try:
                                 _pdf_previa = _sat_pdf_previa_control_cache(_id_act_sat)
                             except Exception as exc:
@@ -7904,7 +8219,7 @@ with tab_sat:
                             elif hmac.compare_digest(_pin_timbrado, _pin_sat):
                                 st.error("La contraseña de timbrado NO puede ser igual a sat_access_pin.")
                             elif _vista_sat and _pdf_previa:
-                                with st.form(f"sat_confirmar_timbrado_{_id_act_sat}", clear_on_submit=True):
+                                with st.form(f"sat_confirmar_timbrado_{_id_act_sat}_{_vista_sat['hash']}_{_pdf_previa['hash']}", clear_on_submit=True):
                                     _comprobado = st.checkbox("Revisé la vista previa real del SAT y verifico que todos los datos son correctos")
                                     _clave_sellado = st.text_input("Segunda contraseña: autorización de timbrado", type="password")
                                     _confirmacion_sellado = st.text_input("Escribe SELLAR para confirmar")
@@ -7920,8 +8235,13 @@ with tab_sat:
                                         st.error("Escribe SELLAR para autorizar la emisión.")
                                     else:
                                         try:
+                                            _ss_sellado = _abrir_spreadsheet()
+                                            _actual_pdf = sat_cola.consultar_pdf_previa(_ss_sellado, _id_act_sat)
+                                            if not _actual_pdf or _actual_pdf["hash"] != _pdf_previa["hash"]:
+                                                _sat_limpiar_cache_control()
+                                                raise ValueError("El PDF cambió. Actualiza y revisa el documento de nuevo.")
                                             sat_cola.enviar_comando(
-                                                _abrir_spreadsheet(), _id_act_sat, "TIMBRAR",
+                                                _ss_sellado, _id_act_sat, "TIMBRAR",
                                                 vista_hash=_vista_sat["hash"], confirmacion="TIMBRAR",
                                                 firma=sat_cola.firmar_timbrado(
                                                     sat_cola.derivar_clave_timbrado(_pin_timbrado),
@@ -7949,6 +8269,7 @@ with tab_sat:
                                 st.success("XML timbrado disponible. UUID: " + _archivos_sat["XML"]["uuid"])
                             else:
                                 st.warning("No hay XML timbrado recuperado. No consideres confirmada la emisión.")
+                            _entregar_documentos(_archivos_sat, _id_act_sat)
                             _colxml, _colpdf = st.columns(2)
                             for _col,_tipo,_mime in ((_colxml,"XML","application/xml"),(_colpdf,"PDF","application/pdf")):
                                 with _col:
@@ -8058,13 +8379,24 @@ with tab_sat:
                             "REVISION_SAT": [("CERRAR", "Cerrar navegador después de revisar y timbrar")],
                             "ERROR_GRAVE": [("CERRAR", "Cerrar navegador tras revisar error")],
                         }
+                        if _estado_sat["estado"]=="ERROR_PAUSADO" and _estado_sat["paso"]=="PDF Vista Previa":
+                            _controles_sat["ERROR_PAUSADO"] = [] if "no se enviará otro sellado" in _estado_sat["mensaje"] else [("REINTENTAR","Volver a abrir PDF sin guardar de nuevo")]
                         for _com_sat, _etq_sat in _controles_sat.get(_estado_sat["estado"], []):
                             if _com_sat == "GUARDADO" and "Concepto " not in _estado_sat.get("paso", ""):
                                 continue
+                            if (_com_sat == "CERRAR" and _estado_sat["estado"]=="REVISION_MOVIL") or _com_sat=="REINTENTAR_BORRADO":
+                                with st.expander("Eliminar este borrador sin timbrar"):
+                                    _confirmar_id = st.text_input(f"Para eliminar el borrador escribe BORRAR {_id_act_sat[:12]}", key="borrar_"+_id_act_sat+_com_sat)
+                                if _confirmar_id.strip() != "BORRAR "+_id_act_sat[:12]:
+                                    continue
                             if st.button(_etq_sat, key=f"sat_control_{_id_act_sat}_{_com_sat}",
                                          disabled=bool(_estado_sat["comando"]), use_container_width=True):
                                 try:
-                                    sat_cola.enviar_comando(_abrir_spreadsheet(), _id_act_sat, _com_sat)
+                                    _ss_cmd = _abrir_spreadsheet()
+                                    _ahora_sat = sat_cola.consultar(_ss_cmd, _id_act_sat)
+                                    if _ahora_sat["estado"] != _estado_sat["estado"] or _ahora_sat["actualizado"] != _estado_sat["actualizado"]:
+                                        raise ValueError("Cambió la solicitud. Actualiza su estado antes de continuar.")
+                                    sat_cola.enviar_comando(_ss_cmd, _id_act_sat, _com_sat)
                                     _sat_limpiar_cache_control(); st.rerun()
                                 except Exception as _exc:
                                     st.error(f"No se pudo enviar el comando: {_exc}")
@@ -8157,6 +8489,8 @@ with tab_sat:
 
 
     with _preparar:
+        if _pin_sat and st.session_state.get("sat_puente_autorizado", False):
+            _form_cliente_sat()
         if sat_listo:
             st.markdown("**Preparar factura**")
             st.caption("Revisa el cliente y los productos antes de iniciar la captura.")
@@ -8198,7 +8532,7 @@ with tab_sat:
                         # Preguntar expresamente en CADA pedido, sin inferir por el nombre
                         # del ticket. Las opciones identifican al receptor por RFC y razón social.
                         opciones_fiscales = [None] + list(range(len(clientes_fiscales)))
-                        _cf_key = f"sat_cliente_fiscal_{pedido_sat['_ui_id']}"
+                        _cf_key = f"sat_cliente_fiscal_{pedido_sat['_ui_id']}_{_cf_version_clientes(clientes_fiscales)}"
                         seleccionado_fiscal = st.selectbox(
                             "¿A qué RFC deseas emitir esta factura?", opciones_fiscales,
                             format_func=lambda i: (
@@ -8234,9 +8568,7 @@ with tab_sat:
                     error_cliente_sat = f"No pude leer Clientes_Factura: {exc}"
                 if error_cliente_sat:
                     st.warning(error_cliente_sat)
-                st.caption("Si el cliente es nuevo, registra RFC, nombre fiscal, CP, régimen, "
-                           "forma, método y uso del CFDI en la hoja Clientes_Factura. Moneda: MXN. "
-                           "Pulsa Actualizar y selecciónalo aquí.")
+                st.caption("Usa Registrar cliente fiscal para un receptor nuevo. Si cambiaste los datos en Sheets, actualiza antes de elegirlo.")
                 tabla_factura = []
                 pendientes = [error_cliente_sat] if error_cliente_sat else []
                 for linea in pedido_sat["productos"]:
@@ -8320,20 +8652,25 @@ with tab_sat:
                             pedido_sat, sat_registros, aplicar_retencion_sat, permitir_faltantes=True)
                         st.markdown("**Iniciar captura desde la app**")
                         st.caption("Al iniciar, el agente tomará los datos del ticket y del "
-                                   "cliente seleccionado, sin volver a consultar Clientes_Factura. "
+                                   "cliente seleccionado. Antes de enviar se verificará el receptor en Sheets. "
                                    "Los certificados se leen solo desde el equipo activo.")
                         if not _pin_sat or not st.session_state.get("sat_puente_autorizado", False):
                             st.info("Desbloquea el control en Seguimiento "
                                     "para iniciar la captura desde esta app.")
                         elif st.button("▶ Iniciar captura en SAT desde esta app",
                                        type="primary", use_container_width=True,
+                                       disabled=bool(error_cliente_sat or not registro_cliente_sat),
                                        key=f"sat_enviar_{pedido_sat['_ui_id']}"):
                             try:
                                 paquete = json.loads(contenido_sat.decode("utf-8"))
-                                paquete["receptor"] = _cf_datos_para_robot(registro_cliente_sat)
-                                id_nuevo = sat_cola.solicitar(_abrir_spreadsheet(), paquete)
+                                paquete["receptor"] = _cf_confirmar_receptor(registro_cliente_sat)
+                                _libro_solicitud = _abrir_spreadsheet()
+                                _evitar_duplicado_sat(_libro_solicitud,paquete)
+                                id_nuevo = sat_cola.solicitar(_libro_solicitud, paquete)
                                 st.session_state["sat_puente_trabajo"] = id_nuevo
-                                st.success("Solicitud enviada. El robot llenará los datos fiscales "
+                                st.session_state["sat_mostrar_nuevo"] = True
+                                _sat_limpiar_cache_control()
+                                st.success(f"Solicitud {id_nuevo[:12]} enviada.  El robot llenará los datos fiscales "
                                            "desde Clientes_Factura. Si el SAT cambia o falla, "
                                            "podrás recuperarlo desde Seguimiento.")
                             except Exception as exc:
